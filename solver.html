@@ -23,6 +23,7 @@
 
     <nav class="app-switcher" aria-label="Switch application">
       <a href="solver.html" class="app-tab active">🧭 Step-by-Step Solver</a>
+      <a href="photos.html" class="app-tab">📷 Save Photos</a>
       <a href="index.html" class="app-tab">🎥 Video Solve Analyzer</a>
     </nav>
 
@@ -45,9 +46,8 @@
     <section id="view-capture" class="view active">
       <div class="scan-banner card">
         <div class="scan-banner-text">
-          <span class="pill pill-info" id="capture-step-pill">Scan</span>
-          <h2 id="capture-face-title">Turn the cube so the camera sees all 6 sides</h2>
-          <p id="capture-face-instruction"></p>
+          <h2>Show the cube from a few different angles</h2>
+          <p>Turn it in front of the camera, or take or choose photos. Any angle and any order works — the app stops by itself once it is certain.</p>
         </div>
       </div>
 
@@ -74,12 +74,12 @@
             <div id="cam-placeholder" class="camera-placeholder">
               <div class="big-emoji">📸</div>
               <h3>Turn the Cube, We Record</h3>
-              <p>Turn the cube in front of the camera so all 6 sides are seen — no need to hold still or follow an order. Takes a few seconds, and the colors are worked out from the recording.</p>
+              <p>Turn the cube in front of the camera so all 6 sides are seen — no need to hold still or follow an order. It stops by itself once all colors are certain.</p>
               <div class="btn-row">
                 <button id="btn-start-cam-hero" class="btn btn-primary btn-lg">Enable Camera</button>
                 <button id="btn-example-hero" class="btn btn-accent btn-lg">🎲 Try Example 6 Photos</button>
               </div>
-              <p class="small-note">Prefer phone photos? Use <strong>Upload Photo</strong> for each face on the right.</p>
+              <p class="small-note">Already have photos? Use <strong>Choose Photos</strong> below — several at once, any angle.</p>
             </div>
 
             <div id="fast-scan-hud" class="fast-scan-hud hidden">
@@ -92,37 +92,40 @@
 
           <div class="scan-action-bar">
             <button id="btn-take-photo" class="btn btn-primary btn-xl" disabled>📸 Take Photo (Space)</button>
-            <label class="toggle-chip" title="Records continuously while you turn the cube; switch off to take 6 separate photos">
+            <label class="toggle-chip" title="Records continuously while you turn the cube; switch off to only use photos you take yourself">
               <input id="chk-fast-scan" type="checkbox" checked />
               <span>⚡ Scan while turning</span>
             </label>
             <label class="btn btn-secondary btn-sm file-btn">
-              📁 Upload Photo
-              <input id="input-upload-active" type="file" accept="image/*" hidden />
+              📁 Choose Photos
+              <input id="input-upload-active" type="file" accept="image/*" multiple hidden />
             </label>
             <button id="btn-finish-scan" class="btn btn-secondary btn-sm" disabled title="Use the sides recorded so far, even if some colors are uncertain">✓ Finish Scan</button>
             <button id="btn-toggle-cam" class="btn btn-ghost btn-sm">Start Camera</button>
           </div>
         </div>
 
-        <!-- Right: 6-Photo Tray -->
+        <!-- Right: what is known so far -->
         <div class="card tray-card">
           <div class="card-top">
-            <h3>6-Face Photo Tray <span id="photo-count-badge" class="pill pill-info">0 / 6</span></h3>
-            <button id="btn-clear-photos" class="btn btn-ghost btn-xs">↻ Clear &amp; Rescan</button>
+            <h3>Cube Sides</h3>
+            <button id="btn-clear-photos" class="btn btn-ghost btn-xs">↻ Start Over</button>
           </div>
-          <p class="help-text">Filled in automatically by the scan. To replace one side, click its slot, then use Take Photo or 📁.</p>
+          <div id="side-dots" class="scan-dots scan-dots-lg"></div>
+          <p id="side-hint" class="help-text" role="status"></p>
 
-          <div id="photo-tray" class="photo-tray"></div>
+          <h3>Your Photos <span id="shot-count" class="pill pill-info">0</span></h3>
+          <div id="shot-tray" class="photo-tray"></div>
 
-          <div class="tray-actions">
-            <button id="btn-process-photos" class="btn btn-success btn-xl" disabled>
-              🔬 Post-Process All 6 Photos →
-            </button>
-            <button id="btn-manual-skip" class="btn btn-ghost btn-sm">
-              Skip photos &amp; enter colors manually
-            </button>
-          </div>
+          <details class="one-per-side">
+            <summary>Other ways to enter the cube</summary>
+            <p class="help-text">Upload one photo for each side <span id="photo-count-badge" class="pill pill-info">0 / 6</span></p>
+            <div id="photo-tray" class="photo-tray"></div>
+            <div class="tray-actions">
+              <button id="btn-process-photos" class="btn btn-success" disabled>Read These 6 Photos →</button>
+              <button id="btn-manual-skip" class="btn btn-ghost btn-sm">Enter colors by hand</button>
+            </div>
+          </details>
         </div>
       </div>
     </section>
@@ -144,6 +147,7 @@
             </div>
             <h2 id="pattern-title">Detected Cube State</h2>
             <p id="pattern-desc" class="help-text" style="margin-bottom:0"></p>
+            <div id="review-scramble" class="scramble-line hidden"></div>
           </div>
         </div>
         <div class="pattern-banner-actions">
@@ -249,93 +253,256 @@
       </div>
     </section>
 
-    <!-- ==================== STEP 3: GUIDED STEP-BY-STEP SOLVER ==================== -->
+    <!-- ==================== STEP 3: EDUCATIONAL STAGE & MINI-GOAL SOLVER ==================== -->
     <section id="view-guide" class="view">
+      <!-- Top 6-Stage Visual Roadmap -->
       <div class="card stage-bar-card">
         <div class="stage-bar-top">
           <div id="stage-milestones" class="stage-milestones"></div>
-          <button id="btn-back-to-review" class="btn btn-ghost btn-sm">← Back to Photos</button>
+          <div class="inline-controls">
+            <span class="pill pill-info" id="guide-goal-counter">Goal 1 of 14</span>
+            <label class="toggle-chip" title="Continuously watch your cube with the camera to detect wrong turns and auto-advance">
+              <input id="chk-live-watch" type="checkbox" />
+              <span>👁 Live Watch</span>
+            </label>
+            <button id="btn-open-recovery" class="btn btn-warning btn-sm" title="Made a wrong turn or deviated? Auto-detect your cube's current state and re-solve!">🛠 Wrong Turn? Recover</button>
+            <button id="btn-back-to-review" class="btn btn-ghost btn-sm">← Back to Photos</button>
+          </div>
         </div>
         <div class="overall-progress-track">
           <div id="guide-progress-fill" class="overall-progress-fill" style="width:0%"></div>
         </div>
+        <!-- Stage Concept Explainer Strip -->
+        <div class="stage-concept-strip">
+          <div>
+            <strong id="stage-concept-title">Stage 1: Bottom Cross</strong> —
+            <span id="stage-concept-summary">Build a plus-sign on the bottom matching every side center.</span>
+          </div>
+          <div class="stage-lookfor">
+            <strong>👀 What to look for:</strong> <span id="stage-concept-lookfor">Edge pieces with Yellow.</span>
+          </div>
+        </div>
       </div>
 
+      <!-- Constant Grip Reminder -->
       <div class="orientation-bar">
-        <span>🧭 <strong>How to hold your cube:</strong> Keep</span>
+        <span>🧭 <strong>Grip:</strong> Keep</span>
         <span class="orient-chip"><i id="orient-front-dot"></i><strong id="orient-front-name">Green</strong> facing YOU</span>
-        <span>and</span>
+        <span>&amp;</span>
         <span class="orient-chip"><i id="orient-top-dot"></i><strong id="orient-top-name">White</strong> on TOP</span>
-        <span class="orient-note">(Keep this grip steady — don't rotate the whole cube!)</span>
+        <span class="orient-note">(Gold-outlined stickers = the piece you are solving right now)</span>
       </div>
 
+      <!-- Dynamic Recovery Notification / Live Deviation Alert Banner -->
+      <div id="recovery-banner" class="recovery-banner hidden">
+        <div class="recovery-banner-body">
+          <strong id="recovery-banner-title">Deviation Detected</strong>
+          <span id="recovery-banner-text"></span>
+        </div>
+        <div class="inline-controls">
+          <button id="btn-banner-resolve" class="btn btn-primary btn-sm hidden">↻ Update Solution Now</button>
+          <button id="btn-banner-rescan" class="btn btn-secondary btn-sm hidden">📷 Full Rescan</button>
+          <button id="btn-banner-dismiss" class="btn btn-ghost btn-xs">✕</button>
+        </div>
+      </div>
+
+      <!-- Optional Compact Live Camera Watch Strip -->
+      <div id="live-watch-bar" class="card live-watch-bar hidden">
+        <div class="live-watch-cam">
+          <video id="watch-video" autoplay playsinline muted></video>
+          <canvas id="watch-overlay" width="240" height="180"></canvas>
+        </div>
+        <div class="live-watch-info">
+          <div class="inline-controls">
+            <span id="watch-status-pill" class="pill pill-info">👁 Watching cube…</span>
+            <span id="watch-detail-text" class="muted small-text">Show 2–3 sides of your cube to verify or detect wrong turns automatically.</span>
+          </div>
+          <div class="inline-controls" style="margin-top:8px">
+            <label class="toggle-chip">
+              <input id="chk-watch-autoadvance" type="checkbox" checked />
+              <span>Auto-advance when turn done</span>
+            </label>
+            <label class="toggle-chip">
+              <input id="chk-watch-autoresolve" type="checkbox" />
+              <span>Auto re-solve on wrong turn</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Split: Interactive 3D Spotlight Cube + Educational Mini-Goal Lesson Card -->
       <div class="guide-hero-grid">
+        <!-- Left: 3D Spotlight Coach -->
         <div class="card cube-hero-card">
           <div class="card-top">
-            <span class="pill pill-info" id="guide-step-badge">Step 1 of 40</span>
             <div class="inline-controls">
-              <button id="btn-toggle-loop" class="btn btn-ghost btn-xs">⏸ Pause Demo Loop</button>
-              <button id="btn-reset-cube-angle" class="btn btn-ghost btn-xs">Reset Angle</button>
+              <label class="toggle-chip" title="Dim unrelated scrambled stickers and glow the exact piece you are solving">
+                <input id="chk-spotlight" type="checkbox" checked />
+                <span>🔦 Spotlight Piece</span>
+              </label>
+              <button id="btn-peek-goal" class="btn btn-ghost btn-xs" title="Preview what the cube should look like after finishing this mini-goal">👁 Peek Goal Result</button>
+            </div>
+            <div class="inline-controls">
+              <button id="btn-cam-front" class="btn btn-ghost btn-xs" title="Standard front-top view">Front-Top</button>
+              <button id="btn-cam-bottom" class="btn btn-ghost btn-xs" title="Tilt cube to inspect bottom cross/layer">Peek Bottom</button>
             </div>
           </div>
 
           <div class="cube3d-hero-wrap">
-            <canvas id="guide-cube3d" width="520" height="440"></canvas>
+            <canvas id="guide-cube3d" width="520" height="420"></canvas>
           </div>
-          <p class="drag-hint">Watch the blue arrow and copy the turn · Drag cube to peek at other sides</p>
+
+          <div class="cube-play-bar">
+            <button id="btn-play-minigoal" class="btn btn-accent btn-sm">▶ Watch Full Mini-Goal</button>
+            <button id="btn-guide-replay" class="btn btn-secondary btn-sm" title="Replay current turn (R key)">↻ Replay Turn</button>
+            <button id="btn-toggle-loop" class="btn btn-ghost btn-xs">⏸ Pause Loop</button>
+            <label class="toggle-chip" title="Read instructions aloud">
+              <input id="chk-voice-guide" type="checkbox" />
+              <span>🔊 Speak</span>
+            </label>
+          </div>
+          <p class="drag-hint">Gold outline = active target piece · Blue arrow = exact turn · Drag cube to look around</p>
         </div>
 
+        <!-- Right: Educational Mini-Goal Lesson Card -->
         <div class="instruction-stack">
-          <div class="card current-move-card">
+          <div class="card minigoal-card">
             <div class="stage-tag-row">
-              <span class="pill pill-accent" id="guide-stage-pill">Stage 1: Yellow Cross</span>
-              <span class="muted small-text" id="guide-stage-subcount">Move 1 of 6 in this stage</span>
+              <span class="pill pill-accent" id="guide-stage-pill">Stage 1 · Goal 1</span>
+              <span class="muted small-text" id="guide-move-in-goal">Move 1 of 3 in this goal</span>
             </div>
 
-            <div class="big-move-display">
-              <div class="big-arrow-circle" id="big-arrow-icon">⬆</div>
-              <div>
-                <h2 class="big-headline" id="big-move-headline">Turn RIGHT side UP</h2>
-                <p class="big-subline" id="big-move-sub">Push the right layer away from you (1 quarter turn)</p>
-                <span class="notation-chip" id="big-move-notation">Notation: R</span>
+            <h2 class="minigoal-title" id="minigoal-title">Place the Yellow–Green Cross Edge</h2>
+
+            <!-- Visual Piece & Color Match Strip -->
+            <div class="piece-match-strip">
+              <div class="match-box">
+                <span class="match-label">1. Find This Piece</span>
+                <div class="match-colors" id="target-piece-chips"></div>
+              </div>
+              <div class="match-arrow">➔</div>
+              <div class="match-box">
+                <span class="match-label">2. Match These Colors</span>
+                <div class="match-colors" id="target-slot-chips"></div>
               </div>
             </div>
 
-            <div class="why-box">
-              <strong>Stage Goal:</strong> <span id="guide-stage-goal">Make a Yellow plus-sign on the bottom face.</span>
+            <!-- Educational Strategy Explanation -->
+            <p class="minigoal-why" id="minigoal-why"></p>
+            <div class="pattern-tip-pill" id="minigoal-tip"></div>
+
+            <!-- Chunked Sequence for THIS Mini-Goal Only (2-11 moves max) -->
+            <div class="goal-seq-wrap">
+              <span class="mini-label">Steps for this mini-goal (click any turn):</span>
+              <div id="minigoal-move-pills" class="stage-move-ribbon"></div>
             </div>
 
+            <!-- Active Single Turn Instruction + Contextual Purpose -->
+            <div class="active-turn-box">
+              <div class="turn-arrow-badge" id="big-arrow-icon">⬆</div>
+              <div class="turn-text-col">
+                <div class="turn-headline-row">
+                  <strong id="big-move-headline">Turn RIGHT side UP</strong>
+                  <span class="notation-chip" id="big-move-notation">R</span>
+                </div>
+                <div class="turn-sub" id="big-move-sub">Push the right layer away from you (1 quarter turn)</div>
+                <div class="turn-purpose">
+                  <strong>Why this turn:</strong> <span id="turn-purpose-text">Lifts the highlighted piece into the top layer.</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Primary Navigation Controls -->
             <div class="giant-controls">
-              <button id="btn-guide-prev" class="btn btn-secondary btn-lg" title="Previous step (Left arrow)">◀ Back</button>
-              <button id="btn-guide-replay" class="btn btn-secondary btn-lg" title="Replay animation (R key)">↻ Replay</button>
-              <button id="btn-guide-next" class="btn btn-primary btn-xl" title="Next step (Space / Right arrow)">
-                Next Step ▶
+              <button id="btn-guide-prev" class="btn btn-secondary btn-lg" title="Previous turn (Left arrow)">◀ Back</button>
+              <button id="btn-guide-next" class="btn btn-primary btn-xl" title="Next turn (Space / Right arrow)">
+                Next Turn ▶
               </button>
             </div>
-            <p class="shortcut-hint">Tip: Press <strong>Space</strong> or <strong>→</strong> after each turn to advance hands-free.</p>
-          </div>
-
-          <div class="card helpers-card">
-            <div class="helpers-row">
-              <button id="btn-autoplay" class="btn btn-secondary btn-sm">▶ Auto-Advance</button>
-              <select id="autoplay-pace" class="select-input select-sm" title="Auto-advance pace">
-                <option value="3800">Slow (3.8s / step)</option>
-                <option value="2400" selected>Normal (2.4s / step)</option>
-                <option value="1400">Fast (1.4s / step)</option>
-              </select>
-              <label class="toggle-chip" title="Read each move aloud using voice synthesis">
-                <input id="chk-voice-guide" type="checkbox" />
-                <span>🔊 Speak Moves</span>
-              </label>
+            <div class="goal-jump-row">
+              <button id="btn-prev-goal" class="btn btn-ghost btn-xs">⏮ Previous Goal</button>
+              <span class="shortcut-inline">Press <strong>Space</strong> / <strong>→</strong> for next turn</span>
+              <button id="btn-next-goal" class="btn btn-ghost btn-xs">Complete Goal &amp; Next ⏭</button>
             </div>
           </div>
 
-          <div class="card stage-ribbon-card">
-            <div class="card-top">
-              <span class="mini-label">Moves in this stage (click any to jump):</span>
+          <!-- Stage Mini-Goals Checklist (Visual Big Picture of Current Stage) -->
+          <div class="card stage-checklist-card">
+            <div class="card-top" style="margin-bottom:8px">
+              <span class="mini-label" id="stage-checklist-heading">Mini-Goals in This Stage:</span>
               <span id="stage-moves-count" class="muted small-text"></span>
             </div>
-            <div id="current-stage-ribbon" class="stage-move-ribbon"></div>
+            <div id="stage-goals-list" class="stage-goals-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modal: Automatic Recovery & Dynamic Re-Solving Center -->
+      <div id="recovery-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rec-modal-title">
+        <div class="modal-card modal-card-wide card">
+          <div class="card-top">
+            <div>
+              <h3 id="rec-modal-title">🛠 Recover &amp; Re-Solve from Current Cube State</h3>
+              <p class="help-text" style="margin:2px 0 0">Made a wrong turn or lost your place? Show your cube to the camera or tap the accidental turn — we will immediately calculate a fresh solution from where you are now.</p>
+            </div>
+            <button id="btn-close-recovery" class="btn btn-ghost btn-xs">✕</button>
+          </div>
+
+          <div class="recovery-grid">
+            <!-- Option A: Automatic Camera Recognition & Full Multi-Angle Fallback -->
+            <div class="rec-panel">
+              <div class="card-top" style="margin-bottom:8px">
+                <strong>Option 1: 📷 Show Cube to Camera</strong>
+                <span id="rec-mode-pill" class="pill pill-info">Ready</span>
+              </div>
+              <div class="rec-cam-box">
+                <video id="rec-video" autoplay playsinline muted></video>
+                <canvas id="rec-overlay" width="420" height="315"></canvas>
+                <div id="rec-cam-placeholder" class="rec-cam-placeholder">
+                  <p>Hold your cube showing 2–3 sides for instant 1–2 turn recovery, or rotate slowly for a full rescan.</p>
+                  <div class="btn-row">
+                    <button id="btn-rec-start-cam" class="btn btn-primary btn-sm">Start Recovery Camera</button>
+                    <button id="btn-rec-simulate" class="btn btn-accent btn-sm" title="Simulate making an accidental wrong turn and test pixel-based automatic recovery">🧪 Simulate Wrong Turn</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="rec-scan-dots" class="scan-dots" style="margin:8px 0"></div>
+              <div id="rec-camera-status" class="validation-box info" style="margin-bottom:10px">
+                Start the camera to detect your exact cube state automatically, or click <strong>Simulate Wrong Turn</strong> to test recovery immediately.
+              </div>
+              <div class="inline-controls">
+                <button id="btn-rec-apply-cam" class="btn btn-success btn-sm" disabled>✓ Apply &amp; Re-Solve from Detected State</button>
+                <button id="btn-rec-full-scan" class="btn btn-secondary btn-sm" disabled>↻ Force Full 6-Side Rescan</button>
+              </div>
+            </div>
+
+            <!-- Option B: Quick 1-Tap Manual Accidental Turn Recovery -->
+            <div class="rec-panel">
+              <div class="card-top" style="margin-bottom:8px">
+                <strong>Option 2: 👆 Tap Accidental Turn(s) You Made</strong>
+                <button id="btn-rec-clear-manual" class="btn btn-ghost btn-xs">Clear</button>
+              </div>
+              <p class="help-text" style="margin-bottom:8px">Know what you accidentally turned? Tap it below to update the cube and regenerate your steps instantly (no camera needed):</p>
+              <div class="manual-turn-grid" id="manual-turn-grid">
+                <button class="mturn-btn" data-move="U">⬅ Top Left <code>U</code></button>
+                <button class="mturn-btn" data-move="U'">➡ Top Right <code>U'</code></button>
+                <button class="mturn-btn" data-move="R">⬆ Right Up <code>R</code></button>
+                <button class="mturn-btn" data-move="R'">⬇ Right Down <code>R'</code></button>
+                <button class="mturn-btn" data-move="L">⬇ Left Down <code>L</code></button>
+                <button class="mturn-btn" data-move="L'">⬆ Left Up <code>L'</code></button>
+                <button class="mturn-btn" data-move="F">↻ Front CW <code>F</code></button>
+                <button class="mturn-btn" data-move="F'">↺ Front CCW <code>F'</code></button>
+                <button class="mturn-btn" data-move="D">➡ Bottom Right <code>D</code></button>
+                <button class="mturn-btn" data-move="D'">⬅ Bottom Left <code>D'</code></button>
+                <button class="mturn-btn" data-move="B">↺ Back Left <code>B</code></button>
+                <button class="mturn-btn" data-move="B'">↻ Back Right <code>B'</code></button>
+              </div>
+              <div id="rec-manual-queue" class="manual-queue-box">No accidental turns queued yet.</div>
+              <button id="btn-rec-apply-manual" class="btn btn-primary" style="width:100%" disabled>
+                ↻ Re-Solve with These Accidental Turn(s)
+              </button>
+            </div>
           </div>
         </div>
       </div>

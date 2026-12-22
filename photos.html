@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CubeGuide — Take &amp; Save Photos</title>
+  <link rel="stylesheet" href="solver.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-cube" aria-hidden="true">
+        <span style="background:#22c55e"></span>
+        <span style="background:#f8fafc"></span>
+        <span style="background:#ef4444"></span>
+        <span style="background:#facc15"></span>
+      </div>
+      <div>
+        <h1>CubeGuide</h1>
+        <p class="subtitle">Take Photos With Your Camera · Saved on This Computer Only</p>
+      </div>
+    </div>
+
+    <nav class="app-switcher" aria-label="Switch application">
+      <a href="solver.html" class="app-tab">🧭 Step-by-Step Solver</a>
+      <a href="photos.html" class="app-tab active">📷 Save Photos</a>
+      <a href="index.html" class="app-tab">🎥 Video Solve Analyzer</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="capture-layout">
+      <div class="card">
+        <div class="card-top">
+          <h3>Camera</h3>
+          <div class="inline-controls">
+            <select id="cam-select" class="select-input" title="Choose camera" aria-label="Choose camera"></select>
+            <label class="toggle-chip" title="Mirrors the preview only; saved photos are never flipped">
+              <input id="chk-mirror" type="checkbox" checked />
+              <span>Mirror</span>
+            </label>
+          </div>
+        </div>
+        <div class="camera-box mirrored" id="cam-box">
+          <video id="cam-video" class="photo-preview" autoplay playsinline muted></video>
+          <div id="shutter-flash" class="shutter-flash"></div>
+        </div>
+        <div class="scan-action-bar">
+          <button id="btn-save" class="btn btn-primary btn-xl" disabled>📸 Take &amp; Save Photo (Space)</button>
+          <button id="btn-cam" class="btn btn-ghost btn-sm">Start Camera</button>
+        </div>
+        <p id="status" class="help-text" role="status">Starting camera…</p>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <h3>Saved Photos <span id="count" class="pill pill-info">0</span></h3>
+        </div>
+        <p class="help-text">Point one corner of the cube at the camera so three sides show, save a photo, then flip to the opposite corner and save another.</p>
+        <p class="help-text">Folder: <code id="folder" style="overflow-wrap: anywhere">…</code></p>
+        <div id="gallery" class="photo-tray"></div>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="js/photos-app.js"></script>
+</body>
+</html>

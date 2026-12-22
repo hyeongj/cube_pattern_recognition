@@ -2,19 +2,19 @@
  * app.js — Main Application Controller for CubeLens
  *
  * Orchestrates:
- *  - Device webcam capture (getUserMedia), camera switching, live sticker detection overlay
- *  - Room-lighting CIELAB color calibration & alignment ROI controls
- *  - MediaRecorder video capture, video file upload, and synthetic demo solve recording
- *  - Video CV analysis -> Beam-Search reconstruction -> Pedagogical explanation pipeline
- *  - Synchronized playback of recorded video + interactive 3D cube + 2D unfolded net + motion timeline
+ *  - Camera preview and recording; every frame is analysed while recording (solve-reader.js)
+ *  - Video file upload and a synthetic demo solve
+ *  - Move reconstruction -> explanation
+ *  - Synchronized playback of the video + interactive 3D cube + 2D unfolded net + timeline
  *  - Move Inspector manual editing & Markdown/JSON export
  */
 
-import { COLOR_HEX, COLOR_NAMES, parseMoveString } from './cube.js';
-import { ColorClassifier, samplePatchRgb } from './color.js';
+import { COLOR_HEX, COLOR_NAMES, CubeState, DEFAULT_FACE_COLOR, FACES, parseMoveString } from './cube.js';
 import { Cube3DView, generateSyntheticSolveVideo } from './cube3d.js';
-import { analyzeVideoBlob, drawGuideOverlay, getGuideSampleLayout, observeFrameStickers } from './vision.js';
-import { reconstructSolution, rebuildFromEditedMoves } from './reconstructor.js';
+import { SolveReader } from './solve-reader.js';
+import { requestScramble, showScramble } from './scramble.js';
+import { UNSEEN, buildReconstruction, rebuildFromEditedMoves } from './reconstructor.js';
+import { listVideos, loadVideo, saveReport, saveVideo } from './video-store.js';
 import { generateSolutionExplanation, exportSolutionMarkdown, formatTimeSec } from './explainer.js';
 
 // ============================================================================
@@ -22,10 +22,8 @@ import { generateSolutionExplanation, exportSolutionMarkdown, formatTimeSec } fr
 // ============================================================================
 const state = {
   stage: 'capture', // 'capture' | 'analyzing' | 'results'
-  viewMode: 'isometric', // 'isometric' | 'front'
-  roiTransform: { offsetX: 0, offsetY: 0, scale: 1.0 },
-  classifier: new ColorClassifier(),
-  calibratingColor: null,
+  reader: null, // SolveReader, created when first needed
+  recording: false,
 
   // Camera & Recording
   stream: null,
@@ -34,16 +32,21 @@ const state = {
   recordingStartMs: 0,
   recordTimerId: null,
   liveLoopId: null,
-  sampleCanvas: document.createElement('canvas'),
+  latest: null, // { reading, at } newest cube found in the camera picture
 
   // Active Video Asset
   videoBlob: null,
   videoUrl: null,
   videoLabel: '',
   demoGroundTruth: null,
+  saved: null, // Promise of the active video's file name in test-videos/ (null when not saved)
+  report: null, // what the analyzer made of the active video
 
   // Analysis & Reconstruction Results
-  visionResult: null,
+  frames: [], // { t, reading } for every frame showing a cube
+  frameCount: 0,
+  durationMs: 0,
+  thumbToken: 0,
   autoReconstruction: null,
   reconstruction: null,
   explanation: null,
@@ -75,8 +78,9 @@ const dom = {
   cameraStatusPill: $('camera-status-pill'),
   recordTimer: $('record-timer'),
   liveConfBadge: $('live-conf-badge'),
-  calibrationBanner: $('calibration-banner'),
-  calTargetName: $('cal-target-name'),
+  recHint: $('rec-hint'),
+  liveScramble: $('live-scramble'),
+  resScramble: $('res-scramble'),
   cameraSelect: $('camera-select'),
   chkMirror: $('chk-mirror'),
   chkEndsSolved: $('chk-ends-solved'),
@@ -92,24 +96,20 @@ const dom = {
   loadedVideoLabel: $('loaded-video-label'),
   loadedVideoMeta: $('loaded-video-meta'),
   btnAnalyzeNow: $('btn-analyze-now'),
-
-  // Calibration & ROI
-  calSwatches: $('cal-swatches'),
-  btnCancelCal: $('btn-cancel-cal'),
-  btnResetCal: $('btn-reset-cal'),
-  roiScale: $('roi-scale'),
-  roiX: $('roi-x'),
-  roiY: $('roi-y'),
-  lblRoiScale: $('lbl-roi-scale'),
-  lblRoiX: $('lbl-roi-x'),
-  lblRoiY: $('lbl-roi-y'),
-  btnResetRoi: $('btn-reset-roi'),
+  btnSaveVideo: $('btn-save-video'),
+  chkAutoSave: $('chk-auto-save'),
+  saveStatus: $('save-status'),
+  savedFolder: $('saved-folder'),
+  savedList: $('saved-list'),
+  captureMessage: $('capture-message'),
+  recordSteps: $('record-steps'),
+  sideDots: $('side-dots'),
 
   // Analyzing
   analyzeTitle: $('analyze-title'),
   analyzeStatus: $('analyze-status'),
   analyzeProgressBar: $('analyze-progress-bar'),
-  pipeSteps: [$('pipe-1'), $('pipe-2'), $('pipe-3'), $('pipe-4')],
+  pipeSteps: [$('pipe-1'), $('pipe-2'), $('pipe-3')],
 
   // Results
   resStatusBadge: $('res-status-badge'),
@@ -158,6 +158,7 @@ const dom = {
   editMovesInput: $('edit-moves-input'),
   btnApplyEdits: $('btn-apply-edits'),
   btnRestoreAuto: $('btn-restore-auto'),
+  checkCard: $('check-card'),
   keyframeStrip: $('keyframe-strip'),
 };
 
@@ -226,7 +227,7 @@ async function startCamera(deviceId = null) {
     const videoConstraints = {
       width: { ideal: 1280 },
       height: { ideal: 720 },
-      frameRate: { ideal: 30 },
+      frameRate: { ideal: 60 }, // fast turns last only a few frames
     };
     if (deviceId) {
       videoConstraints.deviceId = { exact: deviceId };
@@ -269,6 +270,7 @@ function stopCamera() {
   if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
     state.mediaRecorder.stop();
   }
+  state.latest = null;
   if (state.stream) {
     state.stream.getTracks().forEach((t) => t.stop());
     state.stream = null;
@@ -286,58 +288,120 @@ function stopCamera() {
   dom.recordTimer.classList.add('hidden');
 }
 
+/** The background reader; its workers start on first use. */
+function getReader() {
+  state.reader ??= new SolveReader({ onReading: onLiveReading, onStart: showStartProgress });
+  return state.reader;
+}
+
+function onLiveReading({ reading }) {
+  if (state.stage !== 'capture' || !state.stream) return;
+  const now = performance.now();
+  if (reading) state.latest = { reading, at: now };
+  const visible = state.latest && now - state.latest.at < 600;
+  if (state.recording && state.reader.finder.start) {
+    const hidden = now - (state.latest?.at ?? 0) > HIDDEN_MS;
+    if (hidden !== state.hiddenHint) {
+      state.hiddenHint = hidden;
+      setRecordStep('solve', hidden ? 'I can’t see the cube. Hold it closer and higher, and show two sides.' : 'Keep solving, and finish by holding the solved cube still.');
+    }
+  }
+  dom.liveConfBadge.textContent = visible ? 'Cube found' : 'No cube in view';
+  dom.liveConfBadge.className = `pill ${visible ? 'pill-success' : 'pill-warning'}`;
+}
+
 function startLiveOverlayLoop() {
   const overlay = dom.guideOverlay;
-  const octx = overlay.getContext('2d');
-  const sCanvas = state.sampleCanvas;
-  const sCtx = sCanvas.getContext('2d', { willReadFrequently: true });
-  let lastSampleTime = 0;
-  let lastObs = null;
+  const ctx = overlay.getContext('2d');
+  getReader().reset(false);
 
-  const tick = (now) => {
+  const tick = () => {
     if (!state.stream) return;
-
-    const vw = dom.cameraPreview.videoWidth || 640;
-    const vh = dom.cameraPreview.videoHeight || 480;
-    if (overlay.width !== vw || overlay.height !== vh) {
-      overlay.width = vw;
-      overlay.height = vh;
-    }
-
-    // Run live sticker classification at ~10 fps to keep UI silky smooth
-    if (now - lastSampleTime > 100 && dom.cameraPreview.readyState >= 2) {
-      lastSampleTime = now;
-      const scale = Math.min(1, 360 / vw);
-      const sw = Math.round(vw * scale);
-      const sh = Math.round(vh * scale);
-      if (sCanvas.width !== sw || sCanvas.height !== sh) {
-        sCanvas.width = sw;
-        sCanvas.height = sh;
+    const video = dom.cameraPreview;
+    if (state.stage === 'capture' && video.readyState >= 2) { // leave the workers to the analysis otherwise
+      const now = performance.now();
+      state.reader.addFrame(video, Math.round(now - (state.recording ? state.recordingStartMs : 0)));
+      if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+        overlay.width = video.videoWidth;
+        overlay.height = video.videoHeight;
       }
-
-      sCtx.save();
-      if (dom.chkMirror.checked) {
-        sCtx.translate(sw, 0);
-        sCtx.scale(-1, 1);
-      }
-      sCtx.drawImage(dom.cameraPreview, 0, 0, sw, sh);
-      sCtx.restore();
-
-      const imgData = sCtx.getImageData(0, 0, sw, sh);
-      const layout = getGuideSampleLayout(state.viewMode, sw, sh, state.roiTransform);
-      lastObs = observeFrameStickers(imgData, layout, state.classifier);
-
-      const pct = Math.round(lastObs.avgConfidence * 100);
-      dom.liveConfBadge.textContent = `Readability: ${pct}%`;
-      dom.liveConfBadge.className = `pill ${pct >= 65 ? 'pill-success' : pct >= 40 ? 'pill-warning' : 'pill-muted'}`;
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+      if (state.latest && now - state.latest.at < 350) drawReading(ctx, state.latest.reading, dom.chkMirror.checked);
     }
-
-    octx.clearRect(0, 0, overlay.width, overlay.height);
-    drawGuideOverlay(octx, overlay.width, overlay.height, state.viewMode, lastObs, state.roiTransform);
-
     state.liveLoopId = requestAnimationFrame(tick);
   };
   state.liveLoopId = requestAnimationFrame(tick);
+}
+
+/** Outline the sides of the cube that were found and mark the stickers with the colours seen. */
+function drawReading(ctx, reading, mirrored = false) {
+  const { width, height } = ctx.canvas;
+  const at = ({ x, y }) => [(mirrored ? 1 - x : x) * width, y * height];
+  ctx.lineJoin = 'round';
+  for (const face of Object.values(reading.faces)) {
+    ctx.beginPath();
+    face.corners.forEach((p) => ctx.lineTo(...at(p)));
+    ctx.closePath();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = Math.max(2, width / 320);
+    ctx.stroke();
+    face.centers.forEach((p, k) => {
+      const sticker = face.stickers[k];
+      if (!sticker) return;
+      ctx.beginPath();
+      ctx.arc(...at(p), width / 160, 0, Math.PI * 2);
+      ctx.fillStyle = `rgb(${sticker.rgb.map(Math.round).join()})`;
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = Math.max(1, width / 640);
+      ctx.stroke();
+    });
+  }
+}
+
+// ============================================================================
+// Recording checklist
+// ============================================================================
+const HIDDEN_MS = 1500; // unseen for this long while solving: tell the user
+const AUTO_SAVE_KEY = 'cubelens-auto-save';
+const RECORD_STEPS = ['show', 'solve', 'finish'];
+
+function setRecordStep(step, hint) {
+  const active = RECORD_STEPS.indexOf(step);
+  [...dom.recordSteps.children].forEach((li, i) => {
+    li.classList.toggle('active', i === active);
+    li.classList.toggle('done', active > i);
+  });
+  dom.recHint.classList.toggle('hidden', !hint);
+  dom.recHint.textContent = hint || '';
+}
+
+function showSideDots(seenSides = []) {
+  dom.sideDots.innerHTML = FACES.map((f) => {
+    const color = DEFAULT_FACE_COLOR[f];
+    return `<i class="side-dot${seenSides.includes(f) ? ' seen' : ''}" style="background:${COLOR_HEX[color]}" title="${COLOR_NAMES[color]} side"></i>`;
+  }).join('');
+}
+
+/** Progress of recognising the scramble while recording. */
+function showStartProgress({ start, last, active }) {
+  if (!state.recording) return;
+  if (start) {
+    showSideDots(FACES);
+    setRecordStep('solve', '✓ Cube recognised. Start solving!');
+    showScramble(dom.liveScramble, start.stickers);
+  } else if (active && last) {
+    const seen = FACES.filter((_, f) => last.seen.slice(f * 9, f * 9 + 9).filter((v) => v > 0.3).length >= 6);
+    showSideDots(seen);
+    if (seen.length === 6) setRecordStep('show', 'Nearly there. Keep turning the cube slowly…');
+  } else if (!active) {
+    setRecordStep('solve', 'Keep solving, and finish by holding the solved cube still.');
+  }
+}
+
+function showCaptureMessage(text) {
+  dom.captureMessage.textContent = text || '';
+  dom.captureMessage.classList.toggle('hidden', !text);
 }
 
 // ============================================================================
@@ -345,17 +409,18 @@ function startLiveOverlayLoop() {
 // ============================================================================
 function startRecording() {
   if (!state.stream) return;
+  showCaptureMessage('');
   state.recordedChunks = [];
   state.demoGroundTruth = null;
 
-  const mimeType = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find(
+  const mimeType = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm', 'video/mp4'].find(
     (t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)
   ) || '';
 
   try {
     state.mediaRecorder = new MediaRecorder(
       state.stream,
-      mimeType ? { mimeType, videoBitsPerSecond: 3500000 } : undefined
+      mimeType ? { mimeType, videoBitsPerSecond: 16000000 } : undefined
     );
   } catch (err) {
     alert(`MediaRecorder error: ${err.message}`);
@@ -376,14 +441,24 @@ function startRecording() {
     dom.cameraStatusPill.textContent = 'Camera Active';
     dom.cameraStatusPill.className = 'pill pill-success';
 
+    state.recording = false;
+    setRecordStep(null);
     const blob = new Blob(state.recordedChunks, { type: mimeType || 'video/webm' });
-    const elapsedSec = (performance.now() - state.recordingStartMs) / 1000;
-    loadVideoAsset(blob, `Camera Recording (${elapsedSec.toFixed(1)}s)`, null);
-    runFullAnalysisPipeline();
+    state.durationMs = Math.round(performance.now() - state.recordingStartMs);
+    loadVideoAsset(blob, `Camera Recording (${(state.durationMs / 1000).toFixed(1)}s)`, null);
+    if (dom.chkAutoSave.checked) storeVideo();
+    runFullAnalysisPipeline({ live: true }); // the frames were read while recording
   };
 
+  getReader().reset(true);
   state.recordingStartMs = performance.now();
+  state.recording = true;
+  state.hiddenHint = false;
   state.mediaRecorder.start(150);
+  showSideDots();
+  setRecordStep('show', 'Turn the cube slowly to show all six sides.');
+  showScramble(dom.liveScramble, null);
+  requestScramble(new CubeState().s); // prepares the search tables, so the scramble appears at once later
 
   dom.btnRecord.classList.add('hidden');
   dom.btnStopRecord.classList.remove('hidden');
@@ -413,6 +488,10 @@ function loadVideoAsset(blob, label, groundTruth = null) {
   state.videoUrl = URL.createObjectURL(blob);
   state.videoLabel = label;
   state.demoGroundTruth = groundTruth;
+  state.saved = null;
+  state.report = null;
+  dom.btnSaveVideo.disabled = false;
+  dom.saveStatus.textContent = '';
 
   dom.loadedVideoBar.classList.remove('hidden');
   dom.loadedVideoLabel.textContent = label;
@@ -420,59 +499,109 @@ function loadVideoAsset(blob, label, groundTruth = null) {
 }
 
 // ============================================================================
-// Interactive Color Calibration
+// Saved recordings (test-videos folder)
 // ============================================================================
-function startCalibration(colorCode) {
-  if (!state.stream) {
-    alert('Start your camera first so you can click a sticker in the live feed to calibrate its color.');
+
+/** Save the active video, together with its report once there is one. */
+async function storeVideo() {
+  dom.btnSaveVideo.disabled = true;
+  dom.saveStatus.textContent = 'Saving video…';
+  const saving = saveVideo(state.videoBlob);
+  state.saved = saving.catch(() => null);
+  const mine = state.saved;
+  try {
+    const name = await saving;
+    if (state.saved === mine) dom.saveStatus.textContent = `✓ Saved ${name}`;
+    storeReport();
+    showSavedVideos();
+  } catch (err) {
+    if (state.saved !== mine) return;
+    state.saved = null;
+    dom.btnSaveVideo.disabled = false;
+    dom.saveStatus.textContent = `Video not saved. ${err.message}`;
+  }
+}
+
+async function storeReport() {
+  const { report, saved } = state;
+  const name = report && (await saved);
+  if (!name) return;
+  try {
+    await saveReport(name, report);
+    showSavedVideos();
+  } catch (err) {
+    console.error('Report not saved:', err);
+  }
+}
+
+/** Describe the analysis of the active video, so that mistakes can be traced afterwards. */
+function makeReport(tracked, live) {
+  const { reader, stream } = state;
+  const camera = live && stream ? stream.getVideoTracks()[0].getSettings() : null;
+  return {
+    analyzedAt: new Date().toISOString(),
+    live,
+    camera: camera && { width: camera.width, height: camera.height, frameRate: camera.frameRate },
+    cores: navigator.hardwareConcurrency,
+    durationMs: state.durationMs,
+    endsSolved: dom.chkEndsSolved.checked,
+    framesRead: reader.count,
+    framesSkipped: reader.skipped,
+    framesWithCube: reader.frames.map((f) => f.t),
+    scramble: reader.finder.start,
+    error: tracked?.error ?? null,
+    moves: null, // as shown to the user, see hold
+    tracked,
+  };
+}
+
+async function showSavedVideos() {
+  let data;
+  try {
+    data = await listVideos();
+  } catch (err) {
+    dom.savedFolder.textContent = err.message;
     return;
   }
-  state.calibratingColor = colorCode;
-  dom.calTargetName.textContent = COLOR_NAMES[colorCode];
-  dom.calibrationBanner.classList.remove('hidden');
-  dom.guideOverlay.style.cursor = 'crosshair';
-  dom.calSwatches.querySelectorAll('.cal-swatch').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.color === colorCode);
-  });
+  dom.savedFolder.textContent = data.folder;
+  dom.savedList.replaceChildren(
+    ...data.videos.map(({ name, bytes, report }) => {
+      const row = document.createElement('li');
+      const text = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = name;
+      const note = document.createElement('span');
+      const outcome = !report
+        ? 'not analyzed yet'
+        : report.correctedMoves
+          ? `${report.correctedMoves.length} turns, corrected by you`
+          : report.moves
+            ? `${report.moves.length} turns${report.warnings?.length ? ', with doubts' : ''}`
+            : 'could not be worked out';
+      note.textContent = `${(bytes / (1024 * 1024)).toFixed(1)} MB · ${outcome}`;
+      text.append(title, note);
+      const button = document.createElement('button');
+      button.className = 'btn btn-ghost btn-sm';
+      button.textContent = 'Analyze';
+      button.onclick = () => openSavedVideo(name);
+      row.append(text, button);
+      return row;
+    })
+  );
 }
 
-function cancelCalibration() {
-  state.calibratingColor = null;
-  dom.calibrationBanner.classList.add('hidden');
-  dom.guideOverlay.style.cursor = 'default';
-  dom.calSwatches.querySelectorAll('.cal-swatch').forEach((btn) => btn.classList.remove('active'));
-}
-
-function handleOverlayClickForCalibration(e) {
-  if (!state.calibratingColor || !state.stream) return;
-  const rect = dom.guideOverlay.getBoundingClientRect();
-  const nx = (e.clientX - rect.left) / rect.width;
-  const ny = (e.clientY - rect.top) / rect.height;
-
-  const vw = dom.cameraPreview.videoWidth || 640;
-  const vh = dom.cameraPreview.videoHeight || 480;
-  const c = state.sampleCanvas;
-  c.width = vw;
-  c.height = vh;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
-  ctx.save();
-  if (dom.chkMirror.checked) {
-    ctx.translate(vw, 0);
-    ctx.scale(-1, 1);
+async function openSavedVideo(name) {
+  if (state.recording) return;
+  try {
+    loadVideoAsset(await loadVideo(name), name, null);
+  } catch (err) {
+    showCaptureMessage(err.message);
+    return;
   }
-  ctx.drawImage(dom.cameraPreview, 0, 0, vw, vh);
-  ctx.restore();
-
-  const imgData = ctx.getImageData(0, 0, vw, vh);
-  const rgb = samplePatchRgb(imgData, nx * vw, ny * vh, 8);
-  state.classifier.setColorSample(state.calibratingColor, rgb);
-
-  const btn = dom.calSwatches.querySelector(`[data-color="${state.calibratingColor}"]`);
-  if (btn) {
-    btn.classList.add('calibrated');
-    btn.querySelector('span').style.background = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-  }
-  cancelCalibration();
+  state.saved = Promise.resolve(name);
+  dom.btnSaveVideo.disabled = true;
+  dom.saveStatus.textContent = '✓ In the folder';
+  runFullAnalysisPipeline();
 }
 
 // ============================================================================
@@ -485,12 +614,6 @@ async function runDemoSolve() {
   setPipelineStep(0);
   dom.analyzeProgressBar.style.width = '5%';
 
-  // Ensure isometric framing & default clean palette for the synthetic demo
-  state.viewMode = 'isometric';
-  state.roiTransform = { offsetX: 0, offsetY: 0, scale: 1.0 };
-  document.querySelector('input[name="view-mode"][value="isometric"]').checked = true;
-  state.classifier.reset();
-
   try {
     const demo = await generateSyntheticSolveVideo({
       preset: 'cfop-demo',
@@ -500,7 +623,7 @@ async function runDemoSolve() {
       },
     });
     loadVideoAsset(demo.blob, `Demo Solve Video (${(demo.durationMs / 1000).toFixed(1)}s)`, demo.groundTruth);
-    await runFullAnalysisPipeline(38);
+    await runFullAnalysisPipeline({ baseProgressPct: 38 });
   } catch (err) {
     console.error(err);
     alert(`Demo generation error: ${err.message}`);
@@ -519,69 +642,70 @@ function setPipelineStep(activeIdx) {
   });
 }
 
-async function runFullAnalysisPipeline(baseProgressPct = 0) {
+const FAILURES = {
+  'no-cube': 'No cube could be found in the video. Keep the whole cube in the picture, not too small, in good light.',
+  'not-solved-at-end':
+    'The solve could not be worked out: neither the starting cube nor the solved cube at the end was seen clearly. Show all six sides before you start, and hold the solved cube still for a second at the end.',
+  'turns-not-seen':
+    'The turns could not be worked out: while you were solving, the cube was hidden, blurred or too small in most of the video. Hold it closer to the camera and up in front of you, light it well, keep two sides in view, and turn more slowly.',
+  'no-anchor': 'The starting cube was not seen clearly. Turn the cube slowly to show all six sides before you start solving.',
+};
+
+/** live: the frames of this video were already read while it was being recorded. */
+async function runFullAnalysisPipeline({ baseProgressPct = 0, live = false } = {}) {
   if (!state.videoUrl) {
-    alert('Record or upload a solve video first.');
+    showCaptureMessage('Record or upload a solve video first.');
     return;
   }
 
+  showCaptureMessage('');
   setStage('analyzing');
   dom.analyzeTitle.textContent = 'Analyzing Solve Recording...';
   setPipelineStep(0);
-
-  const scalePct = (localFrac, startPct, endPct) => {
-    const v = startPct + localFrac * (endPct - startPct);
-    dom.analyzeProgressBar.style.width = `${Math.round(v)}%`;
-  };
+  const showPct = (pct) => (dom.analyzeProgressBar.style.width = `${Math.round(pct)}%`);
+  showPct(baseProgressPct);
 
   try {
-    // Step 1 & 2: Computer Vision Frame Extraction + Motion Keyframe Segmentation
-    const visionResult = await analyzeVideoBlob(state.videoUrl, {
-      mode: state.viewMode,
-      classifier: state.classifier,
-      targetFps: 10,
-      roiTransform: state.roiTransform,
-      onProgress: (frac, msg) => {
-        dom.analyzeStatus.textContent = msg;
-        scalePct(frac, baseProgressPct, 78);
-        if (frac > 0.72) setPipelineStep(1);
-      },
-    });
-    state.visionResult = visionResult;
+    const reader = getReader();
+    if (!live) {
+      await reader.readFile(state.videoUrl, (frac, sec) => {
+        dom.analyzeStatus.textContent = `Reading the cube in every frame (${sec.toFixed(1)} s)...`;
+        if (frac !== null) showPct(baseProgressPct + frac * (85 - baseProgressPct));
+        state.durationMs = Math.round(sec * 1000);
+      });
+    }
 
-    // Step 3: 3D State Beam-Search Move Reconstruction
+    setPipelineStep(1);
+    showPct(88);
+    dom.analyzeStatus.textContent = 'Working out the turns that explain the whole recording...';
+    const tracked = await reader.finish({ endsSolved: dom.chkEndsSolved.checked });
+    if (!tracked) throw new Error('The analysis stopped unexpectedly. Please try again.');
+    state.frames = reader.frames;
+    state.frameCount = reader.count;
+    state.report = makeReport(tracked, live);
+    if (tracked.error) {
+      showScramble(dom.liveScramble, reader.finder.start?.stickers ?? null); // the scramble is still useful
+      throw new Error(FAILURES[tracked.error]);
+    }
+
     setPipelineStep(2);
-    scalePct(0.84, 0, 100);
-    dom.analyzeStatus.textContent = `Reconstructing 3D cube moves across ${visionResult.keyframes.length} detected keyframes...`;
-    await new Promise((r) => setTimeout(r, 40)); // allow paint
-
-    const reconstruction = reconstructSolution(visionResult, {
-      assumeEndsSolved: dom.chkEndsSolved.checked,
-      beamWidth: 10,
-    });
-    state.autoReconstruction = reconstruction;
-    state.reconstruction = reconstruction;
-
-    // Step 4: Pedagogical Phase Breakdown & Plain-English Explanation
-    setPipelineStep(3);
-    scalePct(0.95, 0, 100);
-    dom.analyzeStatus.textContent = 'Detecting solving phases, algorithms, and generating step-by-step guide...';
-    await new Promise((r) => setTimeout(r, 40));
-
-    state.explanation = generateSolutionExplanation(reconstruction, visionResult);
-    scalePct(1, 0, 100);
-    dom.pipeSteps.forEach((el) => {
-      el.classList.remove('active');
-      el.classList.add('done');
-    });
-
-    await new Promise((r) => setTimeout(r, 140));
+    showPct(96);
+    state.autoReconstruction = buildReconstruction(tracked);
+    state.reconstruction = state.autoReconstruction;
+    state.explanation = generateSolutionExplanation(state.reconstruction);
+    const { steps, hold, warnings } = state.reconstruction;
+    Object.assign(state.report, { moves: steps.map((s) => s.move), hold, warnings });
+    const from = tracked.lostStart ? `Cube at ${formatTimeSec(tracked.startMs)}` : 'Scramble';
+    showScramble(dom.resScramble, tracked.startStickers, from);
     renderResultsStudio();
     setStage('results');
   } catch (err) {
     console.error(err);
-    alert(`Video analysis failed: ${err.message}`);
     setStage('capture');
+    showCaptureMessage(err.message);
+  } finally {
+    storeReport();
+    if (state.stream && !state.recording) state.reader.reset(false);
   }
 }
 
@@ -591,23 +715,23 @@ async function runFullAnalysisPipeline(baseProgressPct = 0) {
 function renderResultsStudio() {
   const rec = state.reconstruction;
   const exp = state.explanation;
-  const vis = state.visionResult;
   if (!rec || !exp) return;
 
   // Status badges & metrics
-  dom.resStatusBadge.textContent = rec.endsSolved ? '✓ Solved Cube Reconstructed' : 'Partial Solve Reconstructed';
-  dom.resStatusBadge.className = `pill ${rec.endsSolved ? 'pill-success' : 'pill-warning'}`;
-  dom.resMethodBadge.textContent =
-    rec.method === 'backward-beam'
-      ? 'Backward-from-Solved Beam Search'
-      : rec.method === 'edited'
-      ? 'User-Refined Reconstruction'
-      : 'Forward Beam Search';
+  dom.resStatusBadge.textContent = rec.endsSolved ? '✓ Solve reconstructed' : 'Partly reconstructed';
+  dom.resStatusBadge.className = `pill ${rec.endsSolved && rec.warnings.length === 0 ? 'pill-success' : 'pill-warning'}`;
+  dom.resMethodBadge.textContent = {
+    both: 'Scramble and solved cube both seen',
+    forward: 'Followed from the scramble',
+    backward: 'Worked back from the solved cube',
+    edited: 'Edited by you',
+  }[rec.method];
 
   // If this was the synthetic demo, show genuine ground-truth vs pixel-reconstructed accuracy!
   if (state.demoGroundTruth) {
-    const gt = state.demoGroundTruth.moves;
-    const got = rec.steps.map((s) => s.move);
+    const gt = state.demoGroundTruth.moves; // made with white on top and green in front
+    const names = Object.fromEntries(FACES.map((f) => [f, FACES.find((g) => DEFAULT_FACE_COLOR[g] === rec.initialCube.getCenter(f))]));
+    const got = rec.steps.map((s) => (names[s.move[0]] ?? '?') + s.move.slice(1));
     let exact = 0;
     const n = Math.max(gt.length, got.length);
     for (let i = 0; i < Math.min(gt.length, got.length); i++) {
@@ -626,7 +750,7 @@ function renderResultsStudio() {
   dom.mMoves.textContent = String(m.totalMoves);
   dom.mQtm.textContent = `${m.qtmMoves} QTM${m.savedMoves > 0 ? ` (${m.simplifiedMoves} optimal)` : ''}`;
   dom.mDuration.textContent = formatTimeSec(m.durationMs);
-  dom.mKeyframes.textContent = `${vis?.keyframes?.length || 0} stable keyframes`;
+  dom.mKeyframes.textContent = `cube seen in ${Math.round((100 * state.frames.length) / Math.max(1, state.frameCount))}% of frames`;
   dom.mTps.textContent = m.tps.toFixed(2);
   dom.mConfidence.textContent = `${Math.round(m.overallConfidence * 100)}%`;
   dom.mPhasesCount.textContent = `${exp.phases.length} solving phase${exp.phases.length !== 1 ? 's' : ''}`;
@@ -683,17 +807,17 @@ function renderResultsStudio() {
 
 function drawPlaybackOverlay() {
   const canvas = dom.playbackOverlay;
+  const video = dom.playbackVideo;
+  if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+    canvas.width = video.videoWidth || 480;
+    canvas.height = video.videoHeight || 360;
+  }
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (!dom.chkVideoOverlay.checked || !state.visionResult) return;
-
-  const vw = dom.playbackVideo.videoWidth || 480;
-  const vh = dom.playbackVideo.videoHeight || 360;
-  if (canvas.width !== vw || canvas.height !== vh) {
-    canvas.width = vw;
-    canvas.height = vh;
-  }
-  drawGuideOverlay(ctx, vw, vh, state.visionResult.mode, null, state.roiTransform);
+  if (!dom.chkVideoOverlay.checked || state.frames.length === 0) return;
+  const t = video.currentTime * 1000;
+  const near = state.frames.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+  if (Math.abs(near.t - t) < 150) drawReading(ctx, near.reading);
 }
 
 function render2DNet(cubeState) {
@@ -755,7 +879,7 @@ function renderPhasesGuide() {
   if (phases.length === 0) {
     dom.phasesContainer.innerHTML = `
       <div class="card">
-        <p class="muted">No moves were reconstructed. Try re-recording with clearer lighting or use the Move Inspector on the right to enter moves.</p>
+        <p class="muted">No moves were reconstructed. Try recording again in better light, or use the Move Inspector on the right to enter moves.</p>
       </div>`;
     return;
   }
@@ -837,28 +961,36 @@ function renderPhasesGuide() {
   }
 }
 
-function renderKeyframeStrip() {
-  const kfs = state.visionResult?.keyframes || [];
+/** Pictures of the moment after each uncertain turn, so they are quick to check. */
+async function renderKeyframeStrip() {
+  const token = ++state.thumbToken;
+  const steps = state.reconstruction.steps.filter((s) => s.ambiguous && s.move !== UNSEEN).slice(0, 12);
+  dom.checkCard.classList.toggle('hidden', steps.length === 0);
   dom.keyframeStrip.innerHTML = '';
-  kfs.forEach((kf, idx) => {
-    const item = document.createElement('div');
+  if (steps.length === 0 || !state.videoUrl) return;
+
+  const items = steps.map((s) => {
+    const item = document.createElement('button');
     item.className = 'kf-thumb';
-    item.title = `Keyframe #${idx + 1} at ${formatTimeSec(kf.repTimeMs)} (Confidence ${Math.round(kf.obs.avgConfidence * 100)}%)`;
-    item.innerHTML = `
-      ${kf.thumbnail ? `<img src="${kf.thumbnail}" alt="Keyframe ${idx + 1}" />` : ''}
-      <span>KF ${idx + 1} · ${formatTimeSec(kf.repTimeMs)}</span>
-    `;
-    item.onclick = () => {
-      if (dom.playbackVideo.readyState >= 1) {
-        dom.playbackVideo.currentTime = kf.repTimeMs / 1000;
-      }
-      // Also jump to the corresponding step if available
-      const matchingStep = state.reconstruction.steps.find((s) => s.keyframeTo === idx);
-      if (idx === 0) goToStep(0, { animate: false, seekVideo: false });
-      else if (matchingStep) goToStep(matchingStep.index + 1, { animate: false, seekVideo: false });
-    };
+    item.innerHTML = `<canvas width="160" height="120"></canvas><span>${escapeHtml(s.move)} · ${formatTimeSec(s.endMs)}</span>`;
+    item.onclick = () => goToStep(s.index + 1, { animate: true, seekVideo: true });
     dom.keyframeStrip.appendChild(item);
+    return item;
   });
+  const video = document.createElement('video');
+  Object.assign(video, { muted: true, preload: 'auto', src: state.videoUrl });
+  for (const [i, s] of steps.entries()) {
+    await new Promise((resolve) => {
+      video.onseeked = resolve;
+      video.onerror = resolve;
+      video.currentTime = s.endMs / 1000;
+    });
+    if (token !== state.thumbToken) return;
+    const canvas = items[i].firstElementChild;
+    const scale = Math.max(160 / (video.videoWidth || 160), 120 / (video.videoHeight || 120));
+    const [w, h] = [video.videoWidth * scale, video.videoHeight * scale];
+    canvas.getContext('2d').drawImage(video, (160 - w) / 2, (120 - h) / 2, w, h);
+  }
 }
 
 function drawTimelineCanvas() {
@@ -868,9 +1000,8 @@ function drawTimelineCanvas() {
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  const vis = state.visionResult;
   const steps = state.reconstruction?.steps || [];
-  const totalMs = Math.max(1000, vis?.durationMs || (steps.length > 0 ? steps[steps.length - 1].endMs : 1000));
+  const totalMs = Math.max(1000, state.durationMs);
 
   // Background grid line
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
@@ -880,31 +1011,11 @@ function drawTimelineCanvas() {
   ctx.lineTo(w, h - 22);
   ctx.stroke();
 
-  // Plot motion energy area curve
-  if (vis?.frames?.length > 1) {
-    const maxM = Math.max(0.08, ...vis.frames.map((f) => f.motion));
-    ctx.beginPath();
-    ctx.moveTo(0, h - 22);
-    for (const fr of vis.frames) {
-      const x = (fr.timeMs / totalMs) * w;
-      const y = h - 22 - (fr.motion / maxM) * (h - 32);
-      ctx.lineTo(x, y);
-    }
-    ctx.lineTo(w, h - 22);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
-    ctx.fill();
-
-    ctx.beginPath();
-    vis.frames.forEach((fr, idx) => {
-      const x = (fr.timeMs / totalMs) * w;
-      const y = h - 22 - (fr.motion / maxM) * (h - 32);
-      if (idx === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
+  // How clearly the cube was seen over time
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+  for (const { t, reading } of state.frames) {
+    const bar = reading.score * (h - 32);
+    ctx.fillRect((t / totalMs) * w, h - 22 - bar, Math.max(1, (45 / totalMs) * w), bar);
   }
 
   // Draw step markers
@@ -981,7 +1092,7 @@ async function goToStep(stepIdx, { animate = false, seekVideo = true } = {}) {
     dom.playbackVideo.currentTime = Math.max(0, st.startMs / 1000);
   }
 
-  if (animate) {
+  if (animate && st.move !== UNSEEN) {
     state.cube3d.setState(st.stateBefore);
     const dur = Math.round(380 / state.playbackSpeed);
     await state.cube3d.animateMove(st.move, dur);
@@ -1034,7 +1145,10 @@ function escapeHtml(str) {
 }
 
 function downloadText(filename, content, mime = 'text/plain') {
-  const blob = new Blob([content], { type: mime });
+  downloadBlob(filename, new Blob([content], { type: mime }));
+}
+
+function downloadBlob(filename, blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1088,48 +1202,9 @@ function initEvents() {
   dom.videoUpload.addEventListener('change', onFileSelected);
   dom.videoUploadHero.addEventListener('change', onFileSelected);
   dom.btnAnalyzeNow.addEventListener('click', () => runFullAnalysisPipeline());
-
-  // Framing mode radio buttons
-  document.querySelectorAll('input[name="view-mode"]').forEach((radio) => {
-    radio.addEventListener('change', (e) => {
-      state.viewMode = e.target.value;
-    });
-  });
-
-  // Color calibration
-  dom.calSwatches.querySelectorAll('.cal-swatch').forEach((btn) => {
-    btn.addEventListener('click', () => startCalibration(btn.dataset.color));
-  });
-  dom.btnCancelCal.addEventListener('click', cancelCalibration);
-  dom.btnResetCal.addEventListener('click', () => {
-    state.classifier.reset();
-    cancelCalibration();
-    const defaults = { W: '#f8fafc', Y: '#facc15', G: '#22c55e', B: '#2563eb', R: '#ef4444', O: '#f97316' };
-    dom.calSwatches.querySelectorAll('.cal-swatch').forEach((btn) => {
-      btn.classList.remove('calibrated');
-      btn.querySelector('span').style.background = defaults[btn.dataset.color];
-    });
-  });
-  dom.guideOverlay.addEventListener('click', handleOverlayClickForCalibration);
-
-  // ROI sliders
-  const updateRoi = () => {
-    state.roiTransform.scale = parseFloat(dom.roiScale.value);
-    state.roiTransform.offsetX = parseFloat(dom.roiX.value);
-    state.roiTransform.offsetY = parseFloat(dom.roiY.value);
-    dom.lblRoiScale.textContent = `${Math.round(state.roiTransform.scale * 100)}%`;
-    dom.lblRoiX.textContent = `${Math.round(state.roiTransform.offsetX * 100)}%`;
-    dom.lblRoiY.textContent = `${Math.round(state.roiTransform.offsetY * 100)}%`;
-  };
-  dom.roiScale.addEventListener('input', updateRoi);
-  dom.roiX.addEventListener('input', updateRoi);
-  dom.roiY.addEventListener('input', updateRoi);
-  dom.btnResetRoi.addEventListener('click', () => {
-    dom.roiScale.value = '1.0';
-    dom.roiX.value = '0';
-    dom.roiY.value = '0';
-    updateRoi();
-  });
+  dom.btnSaveVideo.addEventListener('click', storeVideo);
+  dom.chkAutoSave.checked = localStorage.getItem(AUTO_SAVE_KEY) !== 'off';
+  dom.chkAutoSave.addEventListener('change', () => localStorage.setItem(AUTO_SAVE_KEY, dom.chkAutoSave.checked ? 'on' : 'off'));
 
   // Results controls
   dom.btnNewSolve.addEventListener('click', () => setStage('capture'));
@@ -1156,7 +1231,7 @@ function initEvents() {
     if (steps.length === 0) return;
     const rect = dom.timelineCanvas.getBoundingClientRect();
     const frac = (e.clientX - rect.left) / rect.width;
-    const totalMs = Math.max(1000, state.visionResult?.durationMs || steps[steps.length - 1].endMs);
+    const totalMs = Math.max(1000, state.durationMs);
     const targetMs = frac * totalMs;
     // Find nearest move
     let bestIdx = 0;
@@ -1180,12 +1255,13 @@ function initEvents() {
       return;
     }
     stopPlayback();
-    state.reconstruction = rebuildFromEditedMoves(moves, state.autoReconstruction?.steps || [], {
-      initialCube: state.autoReconstruction?.initialCube,
-      finalCube: state.autoReconstruction?.finalCube,
-      anchorEnd: dom.chkEndsSolved.checked,
-    });
-    state.explanation = generateSolutionExplanation(state.reconstruction, state.visionResult);
+    state.reconstruction = rebuildFromEditedMoves(moves, state.autoReconstruction);
+    if (state.report) {
+      state.report.correctedMoves = moves;
+      state.report.correctedHold = state.autoReconstruction.hold;
+      storeReport();
+    }
+    state.explanation = generateSolutionExplanation(state.reconstruction);
     renderResultsStudio();
   });
 
@@ -1193,7 +1269,7 @@ function initEvents() {
     if (!state.autoReconstruction) return;
     stopPlayback();
     state.reconstruction = state.autoReconstruction;
-    state.explanation = generateSolutionExplanation(state.reconstruction, state.visionResult);
+    state.explanation = generateSolutionExplanation(state.reconstruction);
     renderResultsStudio();
   });
 
@@ -1217,7 +1293,6 @@ function initEvents() {
         startMs: s.startMs,
         endMs: s.endMs,
         confidence: Number(s.confidence.toFixed(3)),
-        source: s.source,
       })),
       phases: state.explanation.phases.map((p) => ({
         number: p.number,
@@ -1255,3 +1330,5 @@ function initEvents() {
 // Initialize
 initEvents();
 populateCameraList();
+showSideDots();
+showSavedVideos();

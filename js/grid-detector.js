@@ -11,7 +11,7 @@
 
 const EDGE_THRESHOLDS = [12, 22, 38];
 
-function boxBlur3(data, w, h) {
+export function boxBlur3(data, w, h) {
   const n = w * h;
   const out = [new Uint8Array(n), new Uint8Array(n), new Uint8Array(n)];
   const row = new Uint16Array(n);
@@ -35,7 +35,7 @@ function boxBlur3(data, w, h) {
   return out;
 }
 
-function gradientMap([R, G, B], w, h) {
+export function gradientMap([R, G, B], w, h) {
   const grad = new Uint8Array(w * h).fill(255); // image border counts as an edge
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
@@ -109,7 +109,7 @@ function findSquareBlobs(planes, grad, w, h, threshold, out) {
 }
 
 /** Least-squares affine map from (col-1, row-1) to pixels. */
-function fitAffine(cells) {
+export function fitAffine(cells) {
   let n = 0, su = 0, sv = 0, suu = 0, svv = 0, suv = 0;
   const tx = [0, 0, 0];
   const ty = [0, 0, 0];

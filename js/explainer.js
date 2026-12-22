@@ -125,6 +125,7 @@ const KNOWN_PATTERNS = [
 ];
 
 export function describeMovePlain(move) {
+  if (move === '?') return 'Some turns were made here that the camera could not see.';
   if (MOVE_DIRECTION_HINT[move]) {
     const base = move[0];
     return `Turn the ${FACE_PLAIN[base]} face ${MOVE_DIRECTION_HINT[move]}.`;
@@ -186,15 +187,16 @@ export function formatTimeSec(ms) {
 export function generateSolutionExplanation(reconstruction, visionResult = null) {
   const { initialCube, finalCube, steps, endsSolved, overallConfidence, warnings } = reconstruction;
 
-  const totalMoves = steps.length;
-  const qtmMoves = steps.reduce((acc, s) => acc + (s.move.endsWith('2') ? 2 : 1), 0);
+  const seenSteps = steps.filter((s) => s.move !== '?');
+  const totalMoves = seenSteps.length;
+  const qtmMoves = seenSteps.reduce((acc, s) => acc + (s.move.endsWith('2') ? 2 : 1), 0);
   const startMs = steps.length > 0 ? steps[0].startMs : 0;
   const endMs = steps.length > 0 ? steps[steps.length - 1].endMs : (visionResult?.durationMs || 0);
   const activeDurationMs = Math.max(100, endMs - startMs);
   const tps = totalMoves > 0 ? totalMoves / (activeDurationMs / 1000) : 0;
 
   // Check if moves contain cancellations/inefficiencies
-  const rawMoves = steps.map((s) => s.move);
+  const rawMoves = seenSteps.map((s) => s.move);
   const simplified = simplifyMoves(rawMoves);
   const savedMoves = Math.max(0, rawMoves.length - simplified.length);
 
@@ -236,7 +238,9 @@ export function generateSolutionExplanation(reconstruction, visionResult = null)
 
     const baseDesc = describeMovePlain(st.move);
     let impactText = '';
-    if (milestoneNote) {
+    if (st.move === '?') {
+      impactText = `The cube is known again from here (${after.solvedStickers}/54 stickers solved).`;
+    } else if (milestoneNote) {
       impactText = milestoneNote;
     } else if (stickerDelta >= 4) {
       impactText = `Brings +${stickerDelta} stickers into alignment (${after.solvedStickers}/54 solved).`;
@@ -270,6 +274,7 @@ export function generateSolutionExplanation(reconstruction, visionResult = null)
     initEval,
     bottomColor,
     topColor,
+    frontColor: COLOR_NAMES[initialCube.getCenter('F')],
   });
 
   const tips = [];
@@ -486,7 +491,7 @@ function buildPhases(annotatedSteps, evals, { bottomColor, topColor, endsSolved 
         goal: endsSolved ? 'Complete the final alignment to solve the cube.' : 'Apply the observed turns from the recording.',
         explanation: endsSolved
           ? 'Completed the final moves to bring every face into a solved state.'
-          : 'Reconstructed these moves directly from the observed video keyframes.',
+          : 'These turns were read directly from the recording.',
       });
     }
   }
@@ -508,7 +513,7 @@ function buildOverviewSummary(phases, info) {
   }
   const phaseList = phases.map((p) => `${p.title} (${p.moves.length})`).join(' → ');
   const statusStr = info.endsSolved ? 'solved the Rubik\'s Cube' : 'progressed the Rubik\'s Cube';
-  return `The user ${statusStr} in ${info.totalMoves} moves (${info.qtmMoves} quarter-turns) over ${formatTimeSec(info.activeDurationMs)} (${info.tps.toFixed(2)} TPS), structured into ${phases.length} phase${phases.length > 1 ? 's' : ''}: ${phaseList}.`;
+  return `Hold the cube with ${info.topColor.toLowerCase()} on top and ${info.frontColor.toLowerCase()} in front to follow along. You ${statusStr} in ${info.totalMoves} moves (${info.qtmMoves} quarter-turns) over ${formatTimeSec(info.activeDurationMs)} (${info.tps.toFixed(2)} TPS), structured into ${phases.length} phase${phases.length > 1 ? 's' : ''}: ${phaseList}.`;
 }
 
 /**

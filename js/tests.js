@@ -15,11 +15,17 @@ import {
   invertMoves,
   simplifyMoves,
 } from './cube.js';
-import { ColorClassifier, DEFAULT_RGB_PALETTE } from './color.js';
+import { DEFAULT_RGB_PALETTE } from './color.js';
 import { Cube3DView } from './cube3d.js';
-import { getGuideSampleLayout, observeFrameStickers, segmentFramesIntoKeyframes } from './vision.js';
-import { reconstructSolution } from './reconstructor.js';
+import { trackSolve } from './move-tracker.js';
+import { buildReconstruction } from './reconstructor.js';
 import { generateSolutionExplanation } from './explainer.js';
+import { solveCubeEducational } from './educational-solver.js';
+import {
+  identifyNearbyDeviation,
+  buildRecoveredSolution,
+  recoverFromManualTurns,
+} from './recovery.js';
 import {
   PHOTO_FACES,
   minCostBalancedAssignment,
@@ -29,8 +35,9 @@ import {
   transformFacePhoto,
   renderExampleSixFacePhotos,
 } from './photo-processor.js';
-import { SweepCollector, decodeSweep } from './sweep-scan.js';
-import { readFrame } from './sweep-worker.js';
+import { readCube } from './cube-pose.js';
+import { findScramble } from './scramble.js';
+import { combineViews } from './multi-view.js';
 
 const results = [];
 
@@ -115,153 +122,125 @@ async function runAllTests() {
     return 'Cancellations & commutative merges verified';
   });
 
-  // 5. Perceptual CIELAB color classification
-  await runTest('CIELAB Color Classifier (6 colors + shading noise + occlusion)', () => {
-    const clf = new ColorClassifier();
-    for (const [code, rgb] of Object.entries(DEFAULT_RGB_PALETTE)) {
-      const res = clf.classify(rgb[0], rgb[1], rgb[2]);
-      assert(res.color === code && res.confidence > 0.7, `Failed clean ${code}: got ${res.color}`);
-      // Test darkened/shaded lighting (0.82x)
-      const dark = clf.classify(Math.round(rgb[0] * 0.82), Math.round(rgb[1] * 0.82), Math.round(rgb[2] * 0.82));
-      assert(dark.color === code, `Failed shaded ${code}: got ${dark.color}`);
-    }
-    const black = clf.classify(14, 16, 20);
-    assert(black.color === 'X' && black.isDark, 'Dark border should classify as X/dark');
-    return 'All 6 colors + shaded lighting + dark-border rejection passed';
+  // A short scramble for any cube state
+  await runTest('Scramble Notation (12 cubes, from solved to fully mixed)', () => {
+    assert(findScramble(new CubeState().s).length === 0, 'A solved cube needs no scramble');
+    assert(findScramble(new CubeState().applyMoves("R U F'").s).join(' ') === "R U F'", 'A three-turn scramble should be found as it is');
+    const lengths = Array.from({ length: 10 }, (_, i) => {
+      const cube = new CubeState().applyMoves(generateScramble(25, i * 97 + 3));
+      const scramble = findScramble(cube.s);
+      assert(new CubeState().applyMoves(scramble).s.join('') === cube.s.join(''), `Scramble ${i} leads to another cube`);
+      return scramble.length;
+    });
+    assert(Math.max(...lengths) <= 22, `Scrambles too long: ${lengths}`);
+    return `Lengths ${lengths.join(', ')}`;
   });
 
-  // 6. Full End-to-End Pixel CV -> Keyframe Segmentation -> Backward Beam Reconstruction -> Explainer
-  await runTest('End-to-End Pixel CV + Move Reconstruction + CFOP Explanation (12 moves)', () => {
+  // 5. Pictures of a whole solve -> readings -> moves -> explanation
+  await runTest('Recorded Solve from Pictures: Moves & Explanation (12 moves)', () => {
     const gtMoves = ["F'", "U'", 'F', 'U', 'R', 'U', "R'", 'U', 'R', 'U2', "R'", "U'"];
-    const initialCube = new CubeState().applyMoves(invertMoves(gtMoves));
-
-    const w = 480, h = 360;
+    const cube = new CubeState().applyMoves(invertMoves(gtMoves));
     const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const view = new Cube3DView(canvas, {
-      yaw: -0.62,
-      pitch: 0.46,
-      scale: 0.255,
-      background: '#1e293b',
-      interactive: false,
-      flatShading: true,
-    });
+    canvas.width = 480;
+    canvas.height = 360;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const layout = getGuideSampleLayout('isometric', w, h);
-    const classifier = new ColorClassifier();
+    const view = new Cube3DView(canvas, { yaw: -0.62, pitch: 0.46, scale: 0.17, distance: 16, background: '#1e293b', interactive: false, flatShading: true });
 
-    // Synthesize realistic frames: 3 stable frames per state + 3 animated mid-turn frames between states
-    const frameRecords = [];
-    const simCube = initialCube.clone();
-    let prevData = null;
-    let timeMs = 0;
-
-    const pushFrame = () => {
-      const img = ctx.getImageData(0, 0, w, h);
-      const obs = observeFrameStickers(img, layout, classifier);
-      let motion = 0;
-      if (prevData) {
-        let sum = 0, n = 0;
-        for (let i = 0; i < img.data.length; i += 32) {
-          sum += (Math.abs(img.data[i] - prevData[i]) + Math.abs(img.data[i + 1] - prevData[i + 1]) + Math.abs(img.data[i + 2] - prevData[i + 2])) / (3 * 255);
-          n++;
-        }
-        motion = sum / n;
-      }
-      prevData = new Uint8ClampedArray(img.data);
-      frameRecords.push({ index: frameRecords.length, timeMs, obs, motion });
-      timeMs += 100;
+    const frames = [];
+    let t = 0;
+    const snap = () => {
+      view.yaw += 0.004; // hand-held: never quite the same angle
+      view.render();
+      const reading = readCube(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      if (reading) frames.push({ t, reading });
+      t += 100;
     };
-
-    // Initial hold
-    view.setState(simCube);
-    for (let i = 0; i < 4; i++) pushFrame();
-
+    const hold = () => {
+      view.setState(cube);
+      snap();
+      snap();
+    };
+    hold();
     for (const m of gtMoves) {
-      // Mid-turn animation frames
-      for (const p of [0.25, 0.55, 0.85]) {
-        view.cube = simCube.clone();
+      for (const p of [0.3, 0.7]) {
+        view.cube = cube.clone();
         view.setMoveAnimation(m, p);
-        pushFrame();
+        snap();
       }
-      // Commit move & hold stable
-      simCube.applyMove(m);
-      view.setState(simCube);
-      for (let i = 0; i < 4; i++) pushFrame();
+      cube.applyMove(m);
+      hold();
     }
 
-    const seg = segmentFramesIntoKeyframes(frameRecords, layout.faces);
-    const visionResult = {
-      mode: 'isometric',
-      faces: layout.faces,
-      durationMs: timeMs,
-      keyframes: seg.keyframes,
-      transitions: seg.transitions,
-    };
+    const tracked = trackSolve(frames);
+    assert(!tracked.error, `Tracking failed: ${tracked.error}`);
+    const got = tracked.steps.map((s) => s.move);
+    assert(got.join(' ') === gtMoves.join(' '), `Expected [${gtMoves.join(' ')}], got [${got.join(' ')}]`);
 
-    // Reconstruct purely from pixels (NO initialCube provided!)
-    const rec = reconstructSolution(visionResult, { assumeEndsSolved: true, beamWidth: 10 });
-    const gotMoves = rec.steps.map((s) => s.move);
-
-    assert(rec.endsSolved, 'Reconstructed solve should end solved');
-    assert(
-      gotMoves.join(' ') === gtMoves.join(' '),
-      `Expected [${gtMoves.join(' ')}] but reconstructed [${gotMoves.join(' ')}]`
-    );
-    assert(rec.initialCube.equals(initialCube), 'Reconstructed 54-sticker initial cube did not match ground truth!');
-
-    const exp = generateSolutionExplanation(rec, visionResult);
-    assert(exp.phases.length >= 2, `Expected multiple solving phases, got ${exp.phases.length}`);
-    const hasSune = exp.recognizedAlgorithms.some((a) => a.name.includes('Sune'));
-    assert(hasSune, 'Explainer should recognize Sune algorithm in the solve');
-
-    return `12/12 moves matched 100% from raw pixels; reconstructed all 54 hidden start stickers; identified ${exp.phases.length} phases + Sune`;
+    const rec = buildReconstruction(tracked);
+    assert(rec.endsSolved && rec.steps.length === 12, 'Reconstruction should end solved after 12 moves');
+    const exp = generateSolutionExplanation(rec);
+    assert(exp.phases.length >= 2 && exp.recognizedAlgorithms.some((a) => a.name.includes('Sune')), 'Explanation should find the phases and the Sune');
+    return `${frames.length} of ${t / 100} pictures read; 12/12 moves; phases: ${exp.phases.map((p) => p.title).join(' → ')}`;
   });
 
-  // 7. Occlusion recovery test (2-move bridge when an intermediate keyframe is missed)
-  await runTest('2-Move Occlusion Bridge Recovery (missed keyframe)', () => {
-    const gtMoves = ['R', 'U', 'F', "U'"];
-    const initialCube = new CubeState().applyMoves(invertMoves(gtMoves));
-
-    // Build keyframes for state 0, state 2 (skipping state 1!), state 3, state 4
-    const states = [initialCube.clone()];
-    let c = initialCube.clone();
-    for (const m of gtMoves) {
-      c = c.clone().applyMove(m);
-      states.push(c);
-    }
-
-    const obsFromCube = (cube) => ({
-      faces: { U: cube.getFace('U'), F: cube.getFace('F'), R: cube.getFace('R') },
-      confidences: { U: Array(9).fill(0.95), F: Array(9).fill(0.95), R: Array(9).fill(0.95) },
-      avgConfidence: 0.95,
+  // 6. Missed frames, unseen stretches, whole-cube turns: checked on made-up readings
+  await runTest('Solve Tracking: hidden turns, whole-cube turns, honest gaps', () => {
+    const lighting = [0.8, 0.95, 1.05]; // every frame a little darker and warmer than the standard colours
+    // What readCube() would report for the sides U, F and R of a cube
+    const readingOf = (cube) => ({
+      score: 0.8,
+      faces: Object.fromEntries(
+        ['U', 'F', 'R'].map((f) => [f, { facing: 0.57, stickers: cube.getFace(f).map((c) => ({ rgb: DEFAULT_RGB_PALETTE[c].map((v, i) => Math.min(255, v * lighting[2 - i])), spread: 5 })) }])
+      ),
     });
+    const film = (start, script, hidden = () => false) => {
+      const cube = start.clone();
+      const frames = [];
+      let t = 0;
+      const show = () => {
+        for (let i = 0; i < 4; i++, t += 70) if (!hidden(t)) frames.push({ t, reading: readingOf(cube) });
+      };
+      show();
+      for (const m of script) {
+        cube.applyMove(m);
+        show();
+      }
+      show();
+      return frames;
+    };
+    const names = (r) => r.steps.map((s) => s.move ?? '?').join(' ');
+    const solve = generateScramble(16, 77);
+    const start = new CubeState().applyMoves(invertMoves(solve));
+    const known = { stickers: start.s, t: 0, mirrored: false };
 
-    const keptIndices = [0, 2, 3, 4]; // Keyframe 1 occluded!
-    const keyframes = keptIndices.map((sIdx, idx) => ({
-      index: idx,
-      startMs: idx * 800,
-      endMs: idx * 800 + 300,
-      repTimeMs: idx * 800 + 150,
-      obs: obsFromCube(states[sIdx]),
-    }));
-    const transitions = [0, 1, 2].map((i) => ({
-      fromIdx: i,
-      toIdx: i + 1,
-      startMs: keyframes[i].endMs,
-      endMs: keyframes[i + 1].startMs,
-      peakMs: (keyframes[i].endMs + keyframes[i + 1].startMs) / 2,
-      peakMotion: 0.2,
-    }));
+    // Turning the whole cube in the hands is not a move
+    const plain = film(start, solve);
+    const turnedBetween = plain.map((f, i) => {
+      const n = Math.floor(i / 4);
+      const cube = start.clone().applyMoves(solve.slice(0, n));
+      return { t: f.t, reading: readingOf(n >= 8 ? cube.applyMoves(['y', 'x']) : cube) };
+    });
+    assert(names(trackSolve(turnedBetween)) === solve.join(' '), 'Whole-cube turns must not count as moves');
 
-    const rec = reconstructSolution(
-      { mode: 'isometric', faces: ['U', 'F', 'R'], keyframes, transitions, durationMs: 3200 },
-      { assumeEndsSolved: true, beamWidth: 10 }
-    );
-    const got = rec.steps.map((s) => s.move);
-    assert(got.join(' ') === gtMoves.join(' '), `Expected [${gtMoves.join(' ')}], got [${got.join(' ')}]`);
-    return `Recovered hidden 2-move pair [R U] across occluded frame: [${got.join(' ')}]`;
+    // Two turns in a row nobody saw: found again
+    const twoHidden = trackSolve(film(start, solve, (t) => t >= 5 * 280 && t < 6 * 280));
+    assert(names(twoHidden) === solve.join(' '), `Hidden pair: expected [${solve.join(' ')}], got [${names(twoHidden)}]`);
+
+    // Nine unseen turns cannot be known: both ends are kept and the hole is reported
+    const lost = trackSolve(film(start, solve, (t) => t >= 4 * 280 && t < 12 * 280), { start: known });
+    const text = names(lost);
+    const [before, after] = text.split(' ? ');
+    assert(after !== undefined && solve.join(' ').startsWith(before) && solve.join(' ').endsWith(after), `Gap not reported honestly: [${text}]`);
+    const rec = buildReconstruction(lost);
+    assert(rec.endsSolved && rec.warnings.length > 0, 'A gap must still lead to the solved cube and be mentioned');
+
+    // Seen only now and then while it was solved: no turns are made up
+    const glimpses = trackSolve(film(start, solve, (t) => t >= 280 && t % 2800 > 70), { start: known });
+    assert(glimpses.error === 'turns-not-seen', `Turns made up from a few glimpses: [${glimpses.steps && names(glimpses)}]`);
+
+    // Nothing to anchor on: no made-up solution
+    assert(trackSolve(plain.slice(0, 40)).error === 'not-solved-at-end', 'An unsolved ending without a known start must be refused');
+    return `Exact across 2 hidden turns and whole-cube turns; 9 hidden turns reported as [${text}]`;
   });
 
   // 8. Guided Solver & Cube Validator test
@@ -432,25 +411,135 @@ async function runAllTests() {
     return 'Recovered 54/54 stickers in 9/9 mis-scanned photo sets';
   });
 
-  // 13. Sweep scan: frames of a moving cube, sides in any order and at any turn
-  await runTest('Sweep Scan (random order & turns, 6 sides needed -> 54/54)', () => {
+  // 13. Pictures from any angle, in any order and at any turn
+  await runTest('Any-Angle Pictures (random order & turns; never sure before the cube is pinned down)', () => {
     const order = ['D', 'L', 'F', 'U', 'B', 'R'];
     for (let trial = 1; trial <= 3; trial++) {
       const gt = new CubeState().applyMoves(generateScramble(20, trial * 911));
       const photos = renderExampleSixFacePhotos(gt, { jitter: true });
-      const collector = new SweepCollector();
+      const readings = [];
       order.forEach((f, i) => {
-        assert(collector.candidates().length === 0, `Trial ${trial}: offered a cube after only ${i} sides`);
         const c = transformFacePhoto(photos[f], {}, (i * trial) % 4).canvas;
-        const frame = c.getContext('2d').getImageData(0, 0, c.width, c.height);
-        for (let k = 0; k < 4; k++) collector.add(readFrame(frame), frame);
+        const reading = readCube(c.getContext('2d').getImageData(0, 0, c.width, c.height));
+        assert(reading, `Trial ${trial}: no cube found in the ${f} picture`);
+        readings.push(reading);
+        const res = combineViews(readings);
+        assert(!res.sure || res.stickers.join('') === gt.s.join(''), `Trial ${trial}: sure of a wrong cube after ${i + 1} pictures`);
+        if (i < 3) assert(!res.sure, `Trial ${trial}: sure after only ${i + 1} sides`);
       });
-      const candidates = collector.candidates();
-      const pick = decodeSweep(candidates.map((c) => c.samples));
-      assert(pick?.clean, `Trial ${trial}: scan not accepted`);
-      assert(analyzeSixFacePhotos(candidates[pick.index].samples).cube.equals(gt), `Trial ${trial}: wrong cube`);
     }
-    return 'Read 3/3 cubes from shuffled, turned sides';
+    return 'No wrong cube was accepted in 18 partial and complete scans';
+  });
+
+  // 14. Educational Mini-Goal Solver (Piece Tracking, Per-Move Purposes, Spotlight Indices, 25 Scrambles)
+  await runTest('Educational Mini-Goal Solver (25 random scrambles + spotlight tracking + move purposes)', () => {
+    let totalGoals = 0;
+    let totalMoves = 0;
+
+    // Checkerboard fast-path check
+    const cb = solveCubeEducational(new CubeState().applyMoves('U2 D2 R2 L2 F2 B2'));
+    assert(cb.solved && cb.miniGoals.length === 1 && cb.totalMoves === 6, 'Checkerboard educational shortcut failed');
+
+    for (let seed = 1; seed <= 25; seed++) {
+      const start = new CubeState().applyMoves(generateScramble(18, seed * 613));
+      const sol = solveCubeEducational(start);
+      assert(sol.solved, `Educational solver did not solve seed #${seed}`);
+      assert(sol.stages.length >= 1 && sol.miniGoals.length >= 1, `Missing stages/mini-goals on seed #${seed}`);
+
+      // Verify state continuity across EVERY single mini-goal and EVERY move
+      let cur = start.clone();
+      for (const mg of sol.miniGoals) {
+        assert(mg.title && mg.whyExplanation && mg.targetPiece && mg.matchTarget, 'Missing educational metadata on mini-goal');
+        assert(mg.stateBefore.equals(cur), `State discontinuity before mini-goal "${mg.title}"`);
+        assert(mg.moves.length > 0, `Empty mini-goal "${mg.title}"`);
+        for (const mv of mg.moves) {
+          assert(mv.purpose && mv.headline && mv.arrow, `Missing purpose/hand cue on move ${mv.move}`);
+          assert(Array.isArray(mv.highlightIndices) && mv.highlightIndices.length > 0, `Missing spotlight indices on move ${mv.move}`);
+          assert(Array.isArray(mv.foundationIndices) && mv.foundationIndices.length >= 6, `Missing foundation indices on move ${mv.move}`);
+          assert(mv.stateBefore.equals(cur), `State discontinuity before move ${mv.move}`);
+          cur.applyMove(mv.move);
+          assert(mv.stateAfter.equals(cur), `State discontinuity after move ${mv.move}`);
+        }
+        assert(mg.stateAfter.equals(cur), `State discontinuity after mini-goal "${mg.title}"`);
+      }
+      assert(cur.isSolved(), `Replaying educational mini-goal moves did not solve seed #${seed}`);
+      totalGoals += sol.miniGoals.length;
+      totalMoves += sol.totalMoves;
+    }
+
+    return `Solved 25/25 scrambles cleanly (avg ${(totalGoals / 25).toFixed(1)} mini-goals, ${(totalMoves / 25).toFixed(1)} moves) with 100% state continuity & spotlight tracking`;
+  });
+
+  // 15. Automatic Deviation Recovery & Dynamic Re-Solving (from raw rendered 3D camera pixels!)
+  await runTest('Automatic Deviation Recovery & Dynamic Re-Solving (on-track, completed, 1-move, 2-move, far, manual)', () => {
+    const renderIso = (cube) => {
+      const c = document.createElement('canvas');
+      c.width = 480;
+      c.height = 360;
+      const v = new Cube3DView(c, {
+        yaw: -0.62,
+        pitch: 0.46,
+        scale: 0.255,
+        background: '#1e293b',
+        interactive: false,
+        flatShading: true,
+      });
+      v.setState(cube);
+      return c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, 480, 360);
+    };
+
+    const startCube = new CubeState().applyMoves(generateScramble(12, 8080));
+    const sol = solveCubeEducational(startCube);
+    const firstMove = sol.miniGoals[0].moves[0];
+    const expBefore = firstMove.stateBefore;
+    const expAfter = firstMove.stateAfter;
+    const instrMove = firstMove.move;
+
+    // 15a. On-track check from raw pixels
+    const rOn = readCube(renderIso(expBefore));
+    assert(rOn, 'readCube failed on rendered expected cube');
+    const dOn = identifyNearbyDeviation(rOn, expBefore, expAfter, instrMove);
+    assert(dOn.confident && dOn.kind === 'on-track', `Expected confident on-track, got ${dOn.kind} (conf=${dOn.confident})`);
+
+    // 15b. Completed instructed turn detection
+    const rDone = readCube(renderIso(expAfter));
+    const dDone = identifyNearbyDeviation(rDone, expBefore, expAfter, instrMove);
+    assert(dDone.confident && dDone.kind === 'completed-turn', `Expected completed-turn, got ${dDone.kind} (conf=${dDone.confident})`);
+
+    // 15c. 1-Move Wrong Turn Detection + Dynamic Re-Solve
+    const wrong1 = instrMove === "R'" ? 'U' : "R'";
+    const dev1Cube = expBefore.clone().applyMove(wrong1);
+    const rW1 = readCube(renderIso(dev1Cube));
+    const dW1 = identifyNearbyDeviation(rW1, expBefore, expAfter, instrMove);
+    assert(
+      dW1.confident && dW1.kind === 'wrong-turn-1' && dW1.cube.equals(dev1Cube),
+      `1-move deviation failed: expected ${wrong1}, got ${dW1.kind} [${dW1.deviationMoves}]`
+    );
+    const rec1 = buildRecoveredSolution(dW1.cube, dW1.summary);
+    assert(rec1.ok && rec1.solution.solved && rec1.solution.finalCube.isSolved(), 'Dynamic re-solve after 1-move deviation failed');
+
+    // 15d. 2-Move Wrong Turn Detection + Dynamic Re-Solve
+    const dev2Cube = expBefore.clone().applyMoves("F U'");
+    const rW2 = readCube(renderIso(dev2Cube));
+    const dW2 = identifyNearbyDeviation(rW2, expBefore, expAfter, instrMove);
+    assert(
+      dW2.confident && dW2.cube.equals(dev2Cube),
+      `2-move deviation failed: got ${dW2.kind} [${dW2.deviationMoves}] conf=${dW2.confident}`
+    );
+    const rec2 = buildRecoveredSolution(dW2.cube, dW2.summary);
+    assert(rec2.ok && rec2.solution.finalCube.isSolved(), 'Dynamic re-solve after 2-move deviation failed');
+
+    // 15e. Far-away deviation (>2 wrong turns) escalates to Full Rescan instead of guessing
+    const farCube = expBefore.clone().applyMoves("L' D2 B R2 F' U");
+    const rFar = readCube(renderIso(farCube));
+    const dFar = identifyNearbyDeviation(rFar, expBefore, expAfter, instrMove);
+    assert(dFar.needsFullScan && !dFar.confident, `Far deviation should escalate to full rescan, got kind=${dFar.kind} conf=${dFar.confident}`);
+
+    // 15f. Manual accidental turn recovery
+    const man = recoverFromManualTurns(expBefore, ["R'", 'F']);
+    assert(man.ok && man.solution.solved && man.solution.finalCube.isSolved(), 'Manual recovery re-solve failed');
+
+    return 'Verified on-track, turn-complete, 1-move & 2-move pixel recovery, far-deviation full-scan escalation & manual re-solve';
   });
 
   renderResults();

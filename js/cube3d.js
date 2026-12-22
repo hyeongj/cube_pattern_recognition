@@ -112,6 +112,21 @@ function shadeHex(hex, factor) {
   return `rgb(${r},${g},${b})`;
 }
 
+/**
+ * Softly dim/desaturate non-focus stickers toward dark slate so the active target piece pops out!
+ */
+function dimHexToSlate(hex, keepFactor = 0.28) {
+  const num = parseInt(hex.slice(1), 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  // Blend toward muted slate (#334155 = 51, 65, 85)
+  const rr = Math.round(r * keepFactor + 42 * (1 - keepFactor));
+  const gg = Math.round(g * keepFactor + 52 * (1 - keepFactor));
+  const bb = Math.round(b * keepFactor + 68 * (1 - keepFactor));
+  return `rgb(${rr},${gg},${bb})`;
+}
+
 function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
@@ -128,6 +143,7 @@ export class Cube3DView {
     this.yaw = this.defaultYaw;
     this.pitch = this.defaultPitch;
     this.scaleFactor = options.scale ?? 0.255;
+    this.distance = options.distance ?? 8.2; // camera distance; one sticker is 1 wide
     this.background = options.background ?? null;
     this.interactive = options.interactive ?? true;
     this.flatShading = options.flatShading ?? false;
@@ -135,6 +151,7 @@ export class Cube3DView {
     this.activeAnim = null; // { spec, progress (0..1) }
     this.highlightMove = null; // optional move label overlay
     this.guideArrowMove = null; // optional 3D directional arrow on the turning layer
+    this.spotlight = null; // optional { highlightSet: Set<number>, foundationSet: Set<number> }
 
     this._dragging = false;
     this._lastX = 0;
@@ -199,6 +216,22 @@ export class Cube3DView {
 
   setGuideArrow(move) {
     this.guideArrowMove = move || null;
+    this.render();
+  }
+
+  /**
+   * Spotlight specific target piece stickers & solved foundation stickers while softly dimming
+   * unrelated scrambled stickers. Pass null to restore full-color rendering.
+   */
+  setSpotlight(highlightIndices = null, foundationIndices = null) {
+    if (!highlightIndices && !foundationIndices) {
+      this.spotlight = null;
+    } else {
+      this.spotlight = {
+        highlightSet: new Set(highlightIndices || []),
+        foundationSet: new Set(foundationIndices || []),
+      };
+    }
     this.render();
   }
 
@@ -382,8 +415,8 @@ export class Cube3DView {
 
     const w = this.canvas.width;
     const h = this.canvas.height;
-    const fov = 8.5;
-    const dist = 8.2;
+    const dist = this.distance;
+    const fov = dist + 0.3;
     const zCam = dist - p2[2];
     const persp = fov / Math.max(1.5, zCam);
     const scale = Math.min(w, h) * this.scaleFactor;
@@ -434,7 +467,7 @@ export class Cube3DView {
     // Build all 6 faces of all 27 cubies (plastic body) + 54 colored stickers
     // To stay blazing fast and visually crisp, we render plastic backing quads for all 54 outer sticker slots
     // plus internal cut-plane black squares when a layer is mid-rotation!
-    const pushQuad = (pts3d, color, zBias = 0, isSticker = false, normal3d = null) => {
+    const pushQuad = (pts3d, color, zBias = 0, isSticker = false, normal3d = null, isTarget = false) => {
       const proj = pts3d.map((p) => this.project(p));
       // Backface culling in 2D screen space (shoelace signed area)
       const cross =
@@ -443,7 +476,7 @@ export class Cube3DView {
       if (cross <= 0) return; // facing away
 
       const avgZ = (proj[0].z + proj[1].z + proj[2].z + proj[3].z) * 0.25 + zBias;
-      quads.push({ proj, color, avgZ, isSticker, normal3d });
+      quads.push({ proj, color, avgZ, isSticker, normal3d, isTarget });
     };
 
     const transformVec = (v, cubie) => {
@@ -489,17 +522,31 @@ export class Cube3DView {
 
       // Colored sticker slightly inset and slightly proud of plastic surface
       const colorCode = this.cube.s[idx];
-      let hex = COLOR_HEX[colorCode] || COLOR_HEX.X;
+      const baseHex = COLOR_HEX[colorCode] || COLOR_HEX.X;
+      let hex = baseHex;
+      let isTarget = false;
 
-      if (!this.flatShading) {
+      if (this.spotlight) {
+        const inTarget = this.spotlight.highlightSet.has(idx);
+        const inFoundation = this.spotlight.foundationSet.has(idx);
+        isTarget = inTarget;
+        if (!inTarget && !inFoundation) {
+          hex = dimHexToSlate(baseHex, 0.26);
+        } else if (!this.flatShading) {
+          const light = [0.22, 0.78, 0.58];
+          const dot = Math.max(0, rotNormal[0] * light[0] + rotNormal[1] * light[1] + rotNormal[2] * light[2]);
+          const shade = inTarget ? 0.92 + 0.14 * dot : 0.78 + 0.22 * dot;
+          hex = shadeHex(baseHex, shade);
+        }
+      } else if (!this.flatShading) {
         // Subtle directional studio lighting from upper-front-left
         const light = [0.22, 0.78, 0.58];
         const dot = Math.max(0, rotNormal[0] * light[0] + rotNormal[1] * light[1] + rotNormal[2] * light[2]);
         const shade = 0.80 + 0.24 * dot;
-        hex = shadeHex(hex, shade);
+        hex = shadeHex(baseHex, shade);
       }
 
-      pushQuad(makeCorners(0.415, 0.506), hex, 0.015, true, rotNormal);
+      pushQuad(makeCorners(0.415, 0.506), hex, isTarget ? 0.025 : 0.015, true, rotNormal, isTarget);
     }
 
     // If a layer is mid-rotation, draw dark interior divider discs so the split looks solid
@@ -537,6 +584,10 @@ export class Cube3DView {
       if (!q.isSticker) {
         ctx.strokeStyle = '#030712';
         ctx.lineWidth = 1.2;
+        ctx.stroke();
+      } else if (q.isTarget) {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 3.0;
         ctx.stroke();
       } else {
         ctx.strokeStyle = 'rgba(0,0,0,0.18)';
@@ -576,7 +627,7 @@ export class Cube3DView {
  * Generates a realistic synthetic solve video (WebM Blob) by rendering a 3D Rubik's Cube
  * being solved move-by-move on an offscreen canvas and recording it via MediaRecorder.
  *
- * Importantly, this produces a real pixel video that gets analyzed from scratch by vision.js!
+ * Importantly, this produces a real pixel video that gets analyzed like any other recording.
  */
 export async function generateSyntheticSolveVideo({
   preset = 'cfop-demo',
@@ -630,11 +681,12 @@ export async function generateSyntheticSolveVideo({
   canvas.width = width;
   canvas.height = height;
 
-  // Use clean neutral studio backdrop and crisp shading matching our Isometric 3-Face guide!
+  // Sized and seen like a cube held up to a webcam
   const view = new Cube3DView(canvas, {
     yaw: -0.62,
     pitch: 0.46,
-    scale: 0.255,
+    scale: 0.17,
+    distance: 16,
     background: '#1e293b',
     interactive: false,
     flatShading: true,
@@ -722,7 +774,6 @@ export async function generateSyntheticSolveVideo({
     blob,
     url: URL.createObjectURL(blob),
     durationMs: totalMs,
-    viewMode: 'isometric',
     groundTruth: {
       initialCube,
       moves: solveMoves,

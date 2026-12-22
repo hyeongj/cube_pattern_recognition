@@ -28,7 +28,7 @@ const EDGES = [
 ];
 
 // ROT[k][p]: position in the photo that lands on cube position p once the photo is turned k x 90° clockwise
-const ROT = [[0, 1, 2, 3, 4, 5, 6, 7, 8]];
+export const ROT = [[0, 1, 2, 3, 4, 5, 6, 7, 8]];
 for (let k = 1; k < 4; k++) ROT.push([6, 3, 0, 7, 4, 1, 8, 5, 2].map((p) => ROT[k - 1][p]));
 
 const COST_CAP = 45 * 45; // one glare-ruined sticker must not outvote the others
@@ -36,12 +36,12 @@ const L_WEIGHT = 0.6;
 const MAX_CORNER_SEARCHES = 300;
 const MAX_EDGE_SEARCHES = 12;
 
-const toLinear = (v) => {
+export const toLinear = (v) => {
   const s = v / 255;
   return s > 0.04045 ? Math.pow((s + 0.055) / 1.055, 2.4) : s / 12.92;
 };
 const toSrgb = (v) => 255 * (v > 0.0031308 ? 1.055 * Math.pow(Math.min(1.2, v), 1 / 2.4) - 0.055 : 12.92 * v);
-const linToLab = (c) => rgbToLab(toSrgb(c[0]), toSrgb(c[1]), toSrgb(c[2]));
+export const linToLab = (c) => rgbToLab(toSrgb(c[0]), toSrgb(c[1]), toSrgb(c[2]));
 const dist2 = (p, q) => ((p[0] - q[0]) * L_WEIGHT) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2;
 const median = (vals) => {
   const s = [...vals].sort((x, y) => x - y);
@@ -180,6 +180,112 @@ export function decodeLegalCube(cost, { rotations = false, fixed = [0, 0, 0, 0, 
     });
   }
   return { classes, rotations: best.rot, total: best.total };
+}
+
+/**
+ * Cheapest legal cube when the listed sides may each have been read at any quarter turn.
+ * @returns { rot, total, classes, runnerUp }: runnerUp is a lower bound on the cost of every other
+ *   combination of turns that leads to a different cube, including those not worked out in full.
+ */
+export function decodeFreeTurns(cost, freeSides, slack) {
+  const tables = [CORNERS, EDGES].map((slots) =>
+    slots.map((faces, slot) => {
+      const variants = new Map();
+      return (rot) => {
+        const key = faces.map(([f]) => rot[f]).join();
+        if (!variants.has(key)) {
+          const table = pieceTable(slots, slot, faces.map(([f]) => rot[f]), cost);
+          variants.set(key, { table, min: Math.min(...table) });
+        }
+        return variants.get(key);
+      };
+    })
+  );
+  let combos = [];
+  for (let code = 0; code < 4 ** freeSides.length; code++) {
+    const rot = [0, 0, 0, 0, 0, 0];
+    freeSides.forEach((f, i) => { rot[f] = ((code / 4 ** i) | 0) % 4; });
+    const [corner, edge] = tables.map((list) => list.reduce((s, pick) => s + pick(rot).min, 0));
+    combos.push({ rot, edge, bound: corner + edge });
+  }
+  const byBound = (a, b) => a.bound - b.bound;
+  combos.sort(byBound);
+  let floor = combos[MAX_CORNER_SEARCHES]?.bound ?? Infinity;
+  combos = combos.slice(0, MAX_CORNER_SEARCHES);
+  for (const c of combos) {
+    c.corner = solvePieces(tables[0].map((pick) => pick(c.rot).table), 3).cost;
+    c.bound = c.edge + Math.min(...c.corner);
+  }
+  combos.sort(byBound);
+
+  const solved = [];
+  let best = Infinity;
+  for (const [n, c] of combos.entries()) {
+    if (c.bound > best + slack || n >= MAX_EDGE_SEARCHES * 2) {
+      floor = Math.min(floor, c.bound);
+      break;
+    }
+    const e = solvePieces(tables[1].map((pick) => pick(c.rot).table), 2).cost;
+    const total = Math.min(c.corner[0] + e[0], c.corner[1] + e[1]);
+    solved.push({ rot: c.rot, total });
+    best = Math.min(best, total);
+  }
+  solved.sort((a, b) => a.total - b.total);
+  for (const s of solved.filter((x) => x.total <= best + slack)) s.classes = decodeLegalCube(cost, { fixed: s.rot }).classes;
+  const [win, ...rest] = solved;
+  const other = rest.find((s) => !s.classes || s.classes.some((c, i) => c !== win.classes[i]));
+  return { ...win, runnerUp: Math.min(floor, other?.total ?? Infinity) };
+}
+
+/**
+ * Cheapest legal cube for a 54x6 cost matrix, and how clearly it wins:
+ * { classes, total, margin, rival }, rival being the best legal cube that differs from it.
+ */
+export function decodeWithMargin(cost) {
+  const fixed = [0, 0, 0, 0, 0, 0];
+  const kinds = [CORNERS, EDGES].map((slots) => {
+    const O = slots[0].length;
+    const table = slots.map((_, slot) => pieceTable(slots, slot, fixed, cost));
+    return { slots, O, table, best: solvePieces(table, O) };
+  });
+  const [c, e] = kinds.map((k) => k.best);
+  const parity = c.cost[0] + e.cost[0] <= c.cost[1] + e.cost[1] ? 0 : 1;
+  const total = c.cost[parity] + e.cost[parity];
+  const toClasses = (picks) => {
+    const classes = new Array(54);
+    for (let f = 0; f < 6; f++) classes[f * 9 + 4] = f;
+    kinds.forEach(({ slots, O }, i) =>
+      slots.forEach((faces, slot) => {
+        const [piece, o] = picks[i][slot];
+        faces.forEach(([f, p], s) => {
+          classes[f * 9 + p] = slots[piece][(s + o) % O][0];
+        });
+      })
+    );
+    return classes;
+  };
+  const picks = kinds.map((k) => k.best.trace(parity));
+
+  // Any different cube has another piece, or the same piece turned, in at least one place
+  let rival = null;
+  let rivalTotal = Infinity;
+  kinds.forEach(({ slots, O, table }, i) => {
+    const other = kinds[1 - i].best;
+    slots.forEach((_, slot) => {
+      const [piece, o] = picks[i][slot];
+      const banned = table.map((row, s) => (s === slot ? Float64Array.from(row) : row));
+      banned[slot][piece * O + o] = 1e9;
+      const alt = solvePieces(banned, O);
+      for (const p of [0, 1]) {
+        const sum = alt.cost[p] + other.cost[p];
+        if (sum < rivalTotal) {
+          rivalTotal = sum;
+          rival = i === 0 ? [alt.trace(p), other.trace(p)] : [other.trace(p), alt.trace(p)];
+        }
+      }
+    });
+  });
+  return { classes: toClasses(picks), total, margin: rivalTotal - total, rival: toClasses(rival) };
 }
 
 /** Re-index per-cube-position classes to per-photo-position classes. */

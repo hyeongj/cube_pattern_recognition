@@ -503,7 +503,7 @@ function applyRel(cube, seqStr, frontIdx, outMoves) {
  * Find the 2-sticker edge containing colors (c1, c2).
  * Returns { pos: [idxA, idxB], colors: [s[idxA], s[idxB]], faces: [faceA, faceB] }
  */
-const EDGE_DEFS = [
+export const EDGE_DEFS = [
   { name: 'UF', idx: [7, 19], faces: ['U', 'F'] },
   { name: 'UR', idx: [5, 10], faces: ['U', 'R'] },
   { name: 'UB', idx: [1, 46], faces: ['U', 'B'] },
@@ -518,7 +518,7 @@ const EDGE_DEFS = [
   { name: 'LF', idx: [41, 21], faces: ['L', 'F'] },
 ];
 
-const CORNER_DEFS = [
+export const CORNER_DEFS = [
   { name: 'UFR', idx: [8, 20, 9], faces: ['U', 'F', 'R'] },
   { name: 'URB', idx: [2, 11, 45], faces: ['U', 'R', 'B'] },
   { name: 'UBL', idx: [0, 47, 36], faces: ['U', 'B', 'L'] },
