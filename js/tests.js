@@ -27,9 +27,10 @@ import {
   sampleFaceGridFromCanvas,
   analyzeSixFacePhotos,
   transformFacePhoto,
-  isSameFace,
   renderExampleSixFacePhotos,
 } from './photo-processor.js';
+import { SweepCollector, decodeSweep } from './sweep-scan.js';
+import { readFrame } from './sweep-worker.js';
 
 const results = [];
 
@@ -431,17 +432,25 @@ async function runAllTests() {
     return 'Recovered 54/54 stickers in 9/9 mis-scanned photo sets';
   });
 
-  // 13. Hands-free scanning must not store one face twice
-  await runTest('Repeat-Face Detection (same face at any turn, different faces never match)', () => {
-    const photos = renderExampleSixFacePhotos(new CubeState().applyMoves(generateScramble(18, 99)), { jitter: true });
-    const read = (c) => sampleFaceGridFromCanvas(c, detectCubeGridInPhoto(c));
-    const patches = Object.fromEntries(PHOTO_FACES.map((f) => [f, read(photos[f])]));
-    for (const f of PHOTO_FACES) {
-      const turned = transformFacePhoto(photos[f], detectCubeGridInPhoto(photos[f]), 1).canvas;
-      assert(isSameFace(patches[f], read(turned)), `${f} not recognised after a quarter turn`);
-      for (const g of PHOTO_FACES) assert(f === g || !isSameFace(patches[f], patches[g]), `${f} confused with ${g}`);
+  // 13. Sweep scan: frames of a moving cube, sides in any order and at any turn
+  await runTest('Sweep Scan (random order & turns, 6 sides needed -> 54/54)', () => {
+    const order = ['D', 'L', 'F', 'U', 'B', 'R'];
+    for (let trial = 1; trial <= 3; trial++) {
+      const gt = new CubeState().applyMoves(generateScramble(20, trial * 911));
+      const photos = renderExampleSixFacePhotos(gt, { jitter: true });
+      const collector = new SweepCollector();
+      order.forEach((f, i) => {
+        assert(collector.candidates().length === 0, `Trial ${trial}: offered a cube after only ${i} sides`);
+        const c = transformFacePhoto(photos[f], {}, (i * trial) % 4).canvas;
+        const frame = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+        for (let k = 0; k < 4; k++) collector.add(readFrame(frame), frame);
+      });
+      const candidates = collector.candidates();
+      const pick = decodeSweep(candidates.map((c) => c.samples));
+      assert(pick?.clean, `Trial ${trial}: scan not accepted`);
+      assert(analyzeSixFacePhotos(candidates[pick.index].samples).cube.equals(gt), `Trial ${trial}: wrong cube`);
     }
-    return 'All 6 faces recognised; 0 of 30 cross-face false matches';
+    return 'Read 3/3 cubes from shuffled, turned sides';
   });
 
   renderResults();

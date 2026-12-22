@@ -27,7 +27,7 @@ python server.py --open
 ```
 
 Two companion apps are included:
-- **CubeGuide (Camera Cube Solver & Step-by-Step Coach):** [http://localhost:8000/solver.html](http://localhost:8000/solver.html) — Scan your scrambled cube's 6 faces with your camera (or click *Try Example Cube*), then follow one clear plain-English turn at a time with a looping 3D arrow animation and optional voice readout.
+- **CubeGuide (Camera Cube Solver & Step-by-Step Coach):** [http://localhost:8000/solver.html](http://localhost:8000/solver.html) — Turn your scrambled cube in front of the camera, without stopping, (or click *Try Example Cube*), then follow one clear plain-English turn at a time with a looping 3D arrow animation and optional voice readout.
 - **CubeLens (Video Solve Analyzer):** [http://localhost:8000/](http://localhost:8000/) — Record yourself solving a cube by hand, reconstruct the moves from video pixels, and view a synchronized phase-by-phase breakdown.
 - **Self-Test Suite:** [http://localhost:8000/tests.html](http://localhost:8000/tests.html)
 
@@ -38,7 +38,8 @@ Two companion apps are included:
 - `index.html` / `styles.css` — Single-page studio interface
 - `js/cube.js` — 54-sticker 3×3×3 cube model, Singmaster move engine, progress evaluator & human LBL/CFOP solver
 - `js/color.js` — sRGB → CIELAB color classification, lighting calibration & luminance-trimmed patch sampling
-- `js/solver-app.js` — CubeGuide UI: hands-free 6-face scan, review & guided solver
+- `js/solver-app.js` — CubeGuide UI: moving-cube scan, review & guided solver
+- `js/sweep-scan.js` / `js/sweep-worker.js` — Records a turning cube and reads the frames in background workers
 - `js/grid-detector.js` — Finds the 9 stickers in a photo or live camera frame
 - `js/color-solver.js` — Joint colour/exposure estimation & exact search for the most likely legal cube
 - `js/photo-processor.js` — 6-photo pipeline tying detection, sampling & decoding together

@@ -486,22 +486,10 @@ export function minCostBalancedAssignment(costMatrix, capPerClass) {
 }
 
 // Quarter turn clockwise and left-right flip of a row-major 3x3 face: new[p] = old[TABLE[p]]
-const TURN_CW = [6, 3, 0, 7, 4, 1, 8, 5, 2];
+export const TURN_CW = [6, 3, 0, 7, 4, 1, 8, 5, 2];
 const FLIP_H = [2, 1, 0, 5, 4, 3, 8, 7, 6];
 
-/** True when two sampled faces are the same physical face (at any quarter turn). */
-export function isSameFace(patchesA, patchesB) {
-  let order = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-  const diff = (p, q) => Math.hypot((p.lab[0] - q.lab[0]) * 0.4, p.lab[1] - q.lab[1], p.lab[2] - q.lab[2]);
-  if (diff(patchesA[4], patchesB[4]) > 14) return false;
-  for (let k = 0; k < 4; k++) {
-    if (order.reduce((acc, src, p) => acc + diff(patchesA[p], patchesB[src]), 0) / 9 < 9) return true;
-    order = TURN_CW.map((p) => order[p]);
-  }
-  return false;
-}
-
-/** Turn (clockwise quarter turns) and/or flip a photo together with its grid box. */
+/** Turn (clockwise quarter turns) and/or flip a photo together with its grid box (and box.patches). */
 export function transformFacePhoto(canvas, box, turns = 0, flip = false) {
   let out = canvas;
   let b = box;
@@ -519,12 +507,14 @@ export function transformFacePhoto(canvas, box, turns = 0, flip = false) {
     redraw(w, out.height, (ctx) => ctx.setTransform(-1, 0, 0, 1, w, 0));
     b = { ...b, cx: 1 - b.cx, angle: -(b.angle || 0) };
     if (b.centers) b.centers = FLIP_H.map((p) => ({ x: 1 - b.centers[p].x, y: b.centers[p].y }));
+    if (b.patches) b.patches = FLIP_H.map((p) => b.patches[p]);
   }
   for (let k = 0; k < turns; k++) {
     const h = out.height;
     redraw(h, out.width, (ctx) => ctx.setTransform(0, 1, -1, 0, h, 0));
     b = { ...b, cx: 1 - b.cy, cy: b.cx };
     if (b.centers) b.centers = TURN_CW.map((p) => ({ x: 1 - b.centers[p].y, y: b.centers[p].x }));
+    if (b.patches) b.patches = TURN_CW.map((p) => b.patches[p]);
   }
   return { canvas: out, box: b };
 }
@@ -561,6 +551,7 @@ function identifyCenters(faceSamplesMap) {
  *   photoSource: { face -> face slot whose photo shows it }
  *   rotations:   { face -> clockwise quarter turns its photo needed }
  *   mirrored: true when every photo is a mirror image (some webcam drivers do this)
+ *   meanError: average colour error per sticker (Lab units)
  *   quality: 'good' | 'poor', suspectFaces: face[]
  * }
  */
@@ -639,6 +630,7 @@ export function analyzeSixFacePhotos(faceSamplesMap, options = {}) {
     photoSource,
     rotations: Object.fromEntries(SOLVER_FACES.map((f, i) => [f, res.rotations[i]])),
     mirrored,
+    meanError: meanError(res),
     quality: poor ? 'poor' : 'good',
     suspectFaces,
   };

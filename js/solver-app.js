@@ -1,10 +1,10 @@
 /**
- * solver-app.js — CubeGuide: Fast Hands-Free 6-Photo Scan -> Auto-Grid & Global Post-Processing
+ * solver-app.js — CubeGuide: Moving-Cube Scan (or 6 Photos) -> Auto-Grid & Global Post-Processing
  *                            -> Pattern Identification -> Step-by-Step 3D Coach
  *
  * Key speed & accuracy pipeline:
- *  1. Hands-free scan: the 9 stickers are located in every live frame; a face is captured as soon as
- *     they hold still, and never twice.
+ *  1. Sweep scan: every camera frame is recorded while the cube is turned, and read by background
+ *     workers. No holding still, any order (see sweep-scan.js). Single photos still work too.
  *  2. Global 54-sticker decoding: joint colour + exposure estimation and an exact search for the most
  *     likely legal cube (see color-solver.js). Turned or mixed-up photos are put right automatically.
  *  3. Pattern Identification (Checkerboard, 6-Spot, Superflip, F2L/OLL/PLL stages, Scramble depth)
@@ -24,15 +24,13 @@ import {
 import { Cube3DView } from './cube3d.js';
 import {
   PHOTO_FACES,
-  findStickerGrid,
   detectCubeGridInPhoto,
-  sampleFaceGrid,
   sampleFaceGridFromCanvas,
   analyzeSixFacePhotos,
-  isSameFace,
   transformFacePhoto,
   renderExampleSixFacePhotos,
 } from './photo-processor.js';
+import { SweepRecorder } from './sweep-scan.js';
 
 const FACE_SPECS = [
   {
@@ -95,7 +93,6 @@ const state = {
   photoUrls: {},    // face -> dataURL
   gridBoxes: {},    // face -> { cx, cy, size, angle, centers? } in use
   autoGrids: {},    // face -> detected grid for the current photo
-  facePatches: {},  // face -> 9 sampled stickers, to recognise faces already scanned
   manualGridSet: new Set(),
 
   // Post-processing results & editable cube state
@@ -112,10 +109,9 @@ const state = {
 
   // Camera & Fast Hands-Free Scanner
   stream: null,
-  fastLoopId: null,
-  probeCanvas: document.createElement('canvas'),
+  recorder: null,  // SweepRecorder, created with the first camera start
   liveGrid: null,
-  steadyCount: 0,
+  scanStart: 0,
 
   // Guided Solver
   solution: null,
@@ -131,7 +127,6 @@ const state = {
 function resetGridBoxes() {
   state.manualGridSet.clear();
   state.autoGrids = {};
-  state.facePatches = {};
   for (const f of PHOTO_FACES) {
     state.gridBoxes[f] = { cx: 0.5, cy: 0.5, size: 0.54, angle: 0 };
   }
@@ -186,7 +181,8 @@ const dom = {
   camPlaceholder: $('cam-placeholder'),
   fastScanHud: $('fast-scan-hud'),
   fastScanStatus: $('fast-scan-status'),
-  steadyBarFill: $('steady-bar-fill'),
+  fastScanDots: $('fast-scan-dots'),
+  btnFinishScan: $('btn-finish-scan'),
   shutterFlash: $('shutter-flash'),
   btnStartCamHero: $('btn-start-cam-hero'),
   btnExampleHero: $('btn-example-hero'),
@@ -310,7 +306,7 @@ function setView(viewName) {
 }
 
 // ============================================================================
-// Step 1: Camera Viewfinder & Fast Hands-Free Burst Scan
+// Step 1: Camera Viewfinder & Sweep Scan
 // ============================================================================
 async function populateCameras() {
   if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -361,7 +357,7 @@ async function startCamera(deviceId = null) {
     dom.camBox.classList.toggle('mirrored', dom.chkCamMirror.checked);
     await populateCameras();
     drawStaticViewfinderGuide();
-    startFastScanLoop();
+    startSweepScan();
   } catch (err) {
     console.error(err);
     alert(`Could not open camera: ${err.message}\n\nYou can also upload 6 photos from your phone or click "Try Example 6 Photos".`);
@@ -369,10 +365,7 @@ async function startCamera(deviceId = null) {
 }
 
 function stopCamera() {
-  if (state.fastLoopId) {
-    cancelAnimationFrame(state.fastLoopId);
-    state.fastLoopId = null;
-  }
+  state.liveGrid = null;
   if (state.stream) {
     state.stream.getTracks().forEach((t) => t.stop());
     state.stream = null;
@@ -397,83 +390,88 @@ function grabCurrentVideoCanvas() {
   return c;
 }
 
-const SCAN_INTERVAL_MS = 60;
-const STEADY_TICKS = 4;
-const MIN_LIVE_STICKERS = 7;
+const sweepActive = () =>
+  Boolean(state.stream) &&
+  dom.chkFastScan.checked &&
+  state.view === 'capture' &&
+  PHOTO_FACES.some((f) => !state.photos[f]);
 
-/** Largest sticker movement between two grids, in sticker widths. */
-function gridShift(a, b, w, h) {
-  const cell = (Math.min(w, h) * b.size) / 3;
-  return Math.max(...a.centers.map((p, i) => Math.hypot((p.x - b.centers[i].x) * w, (p.y - b.centers[i].y) * h))) / cell;
+/** Record every camera frame while the cube is being turned; reading them happens in workers. */
+function startSweepScan() {
+  state.recorder ??= new SweepRecorder({ onFrame: showSweepProgress, onDone: finishSweep });
+  restartSweep();
+
+  const { stream } = state;
+  const video = dom.camVideo;
+  const everyFrame = video.requestVideoFrameCallback
+    ? (cb) => video.requestVideoFrameCallback(cb)
+    : (cb) => requestAnimationFrame(cb);
+  const tick = () => {
+    if (state.stream !== stream) return;
+    const active = sweepActive();
+    if (dom.fastScanHud.classList.contains('hidden') === active) {
+      dom.fastScanHud.classList.toggle('hidden', !active);
+      if (active) restartSweep();
+      else state.liveGrid = null;
+      drawStaticViewfinderGuide();
+    }
+    if (active && video.readyState >= 2) state.recorder.record(video);
+    everyFrame(tick);
+  };
+  everyFrame(tick);
 }
 
-/**
- * Hands-free scan loop: finds the 9 stickers in each live frame and captures the face once they
- * have held still for STEADY_TICKS frames. Faces that were already scanned are recognised by their
- * colours, so holding still after a capture never stores the same face twice.
- */
-function startFastScanLoop() {
-  let lastTick = 0;
+function restartSweep() {
+  state.recorder?.reset();
+  state.liveGrid = null;
+  state.scanStart = performance.now();
+  renderSweepHud([]);
+}
 
-  const showProgress = (text) => {
-    dom.fastScanStatus.textContent = text;
-    dom.steadyBarFill.style.width = `${Math.min(100, Math.round((state.steadyCount / STEADY_TICKS) * 100))}%`;
-  };
+function renderSweepHud(faces) {
+  const seen = Math.min(6, faces.length);
+  dom.fastScanDots.innerHTML = [0, 1, 2, 3, 4, 5]
+    .map((i) => (i < seen ? `<i style="background:rgb(${faces[i].merged[4].map(Math.round)})"></i>` : '<i></i>'))
+    .join('');
+  dom.btnFinishScan.disabled = seen < 6;
+  dom.fastScanStatus.textContent =
+    seen === 0
+      ? 'Recording — turn the cube to show every side'
+      : seen < 6
+        ? `${seen} of 6 sides — keep turning`
+        : 'All 6 sides seen — keep turning while colors are checked';
+}
 
-  const scan = () => {
-    const spec = FACE_SPECS[state.activeSlotIdx];
-    const { videoWidth: vw, videoHeight: vh } = dom.camVideo;
-    const { grid, imageData } = findStickerGrid(dom.camVideo, vw, vh, undefined, undefined, state.probeCanvas);
-    const prev = state.liveGrid;
-    state.liveGrid = grid && grid.matched >= MIN_LIVE_STICKERS ? grid : null;
-    drawStaticViewfinderGuide();
+function showSweepProgress(seen, collector) {
+  if (!sweepActive()) return;
+  state.liveGrid = seen?.grid ?? null;
+  drawStaticViewfinderGuide();
+  renderSweepHud(collector.distinctFaces());
+}
 
-    if (!state.liveGrid) {
-      state.steadyCount = 0;
-      showProgress(`Show all 9 squares of the ${spec.name} face…`);
-      return;
-    }
-    const patches = sampleFaceGrid(imageData, grid);
-    const repeat = FACE_SPECS.find(
-      (s) => s !== spec && state.facePatches[s.face] && isSameFace(patches, state.facePatches[s.face])
-    );
-    if (repeat) {
-      state.steadyCount = 0;
-      showProgress(`✓ ${repeat.name} is done — turn to the ${spec.name} face`);
-      return;
-    }
-    const still = prev && gridShift(prev, grid, vw, vh) < 0.08;
-    state.steadyCount = still ? state.steadyCount + 1 : 0;
-    showProgress(still ? `Locking ${spec.name} face…` : `Hold ${spec.name} face steady…`);
-    if (state.steadyCount >= STEADY_TICKS) {
-      state.steadyCount = 0;
-      state.liveGrid = null;
-      captureCanvasIntoActiveSlot(grabCurrentVideoCanvas(), { fromFastScan: true });
-    }
-  };
-
-  const tick = (now) => {
-    if (!state.stream) return;
-    const active =
-      dom.chkFastScan.checked &&
-      state.view === 'capture' &&
-      dom.camVideo.readyState >= 2 &&
-      PHOTO_FACES.some((f) => !state.photos[f]);
-    dom.fastScanHud.classList.toggle('hidden', !active);
-    if (!active) {
-      if (state.liveGrid) {
-        state.liveGrid = null;
-        drawStaticViewfinderGuide();
-      }
-      state.steadyCount = 0;
-    } else if (now - lastTick >= SCAN_INTERVAL_MS) {
-      lastTick = now;
-      scan();
-    }
-    state.fastLoopId = requestAnimationFrame(tick);
-  };
-
-  state.fastLoopId = requestAnimationFrame(tick);
+/** The recorded sides form a legal cube: store the best frame of each as its photo and decode. */
+function finishSweep({ groups, samples }) {
+  if (!sweepActive()) return;
+  resetGridBoxes();
+  for (const face of PHOTO_FACES) {
+    const { frame, grid } = groups[face].best;
+    const canvas = document.createElement('canvas');
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+    canvas
+      .getContext('2d', { willReadFrequently: true })
+      .putImageData(new ImageData(new Uint8ClampedArray(frame.buffer), frame.width, frame.height), 0, 0);
+    state.photos[face] = canvas;
+    state.photoUrls[face] = canvas.toDataURL('image/jpeg', 0.85);
+    // The colours merged from many frames travel with the grid and beat re-sampling this one frame
+    state.autoGrids[face] = { ...grid, found: true, patches: samples[face] };
+    state.gridBoxes[face] = state.autoGrids[face];
+  }
+  state.liveGrid = null;
+  playShutterChime(true);
+  const seconds = ((performance.now() - state.scanStart) / 1000).toFixed(1);
+  runPhotoPostProcessing();
+  dom.ppSummaryBadge.title = `Scanned in ${seconds} s`;
 }
 
 /** Outline the stickers found in the live frame (the preview is cropped to fill, and may be mirrored). */
@@ -482,7 +480,7 @@ function drawLiveGrid(ctx, w, h) {
   const scale = Math.max(w / vw, h / vh);
   const half = ((Math.min(vw, vh) * state.liveGrid.size) / 3) * scale * 0.36;
   const mirror = dom.chkCamMirror.checked;
-  ctx.strokeStyle = state.steadyCount > 0 ? '#22c55e' : '#facc15';
+  ctx.strokeStyle = '#22c55e';
   ctx.lineWidth = 3;
   for (const p of state.liveGrid.centers) {
     const x = w / 2 + (p.x - 0.5) * vw * scale * (mirror ? -1 : 1);
@@ -505,6 +503,7 @@ function drawStaticViewfinderGuide() {
     drawLiveGrid(ctx, w, h);
     return;
   }
+  if (sweepActive()) return; // the cube may be anywhere in view, so there is no box to aim at
 
   const side = Math.min(w, h) * 0.54;
   const x0 = w * 0.5 - side * 0.5;
@@ -547,15 +546,15 @@ function drawStaticViewfinderGuide() {
 function takePhotoFromCamera() {
   if (!state.stream || dom.camVideo.readyState < 2) return;
   const canvas = grabCurrentVideoCanvas();
-  captureCanvasIntoActiveSlot(canvas, { fromFastScan: false });
+  captureCanvasIntoActiveSlot(canvas);
 }
 
-function captureCanvasIntoActiveSlot(canvas, { fromFastScan = false } = {}) {
+function captureCanvasIntoActiveSlot(canvas) {
   dom.shutterFlash.classList.add('flash');
   setTimeout(() => dom.shutterFlash.classList.remove('flash'), 50);
 
   const face = FACE_SPECS[state.activeSlotIdx].face;
-  storeFacePhoto(face, canvas, { autoProcessIfComplete: fromFastScan });
+  storeFacePhoto(face, canvas);
 }
 
 function loadPhotoFileForFace(file, face) {
@@ -570,7 +569,7 @@ function loadPhotoFileForFace(file, face) {
     c.height = ch;
     c.getContext('2d').drawImage(img, 0, 0, cw, ch);
     URL.revokeObjectURL(url);
-    storeFacePhoto(face, c, { autoProcessIfComplete: false });
+    storeFacePhoto(face, c);
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
@@ -579,14 +578,13 @@ function loadPhotoFileForFace(file, face) {
   img.src = url;
 }
 
-function storeFacePhoto(face, canvas, { autoProcessIfComplete = false } = {}) {
+function storeFacePhoto(face, canvas) {
   state.photos[face] = canvas;
   state.photoUrls[face] = canvas.toDataURL('image/jpeg', 0.85);
   state.manualGridSet.delete(face);
-  // Locate and sample the stickers right away so processing after the 6th photo is instant
+  // Locate the stickers right away so processing after the 6th photo is instant
   state.autoGrids[face] = detectCubeGridInPhoto(canvas);
   state.gridBoxes[face] = state.autoGrids[face];
-  state.facePatches[face] = sampleFaceGridFromCanvas(canvas, state.autoGrids[face]);
 
   const filledCount = PHOTO_FACES.filter((f) => Boolean(state.photos[f])).length;
   playShutterChime(filledCount === 6);
@@ -605,18 +603,21 @@ function storeFacePhoto(face, canvas, { autoProcessIfComplete = false } = {}) {
     state.activeSlotIdx = nextIdx;
   }
   renderCaptureUI();
-
-  // Seamless speed: once all 6 faces are scanned in Fast Scan, immediately post-process & identify pattern!
-  if (autoProcessIfComplete && filledCount === 6) {
-    setTimeout(() => runPhotoPostProcessing(), 60);
-  }
 }
 
 function renderCaptureUI() {
   const spec = FACE_SPECS[state.activeSlotIdx];
-  dom.captureStepPill.textContent = `Photo ${spec.num} of 6`;
-  dom.captureFaceTitle.textContent = spec.title;
-  dom.captureFaceInstruction.innerHTML = spec.instruction;
+  const photosTaken = PHOTO_FACES.filter((f) => Boolean(state.photos[f])).length;
+  if (dom.chkFastScan.checked && photosTaken === 0) {
+    dom.captureStepPill.textContent = 'Scan';
+    dom.captureFaceTitle.textContent = 'Turn the cube so the camera sees all 6 sides';
+    dom.captureFaceInstruction.innerHTML =
+      'No need to stop. Easiest way: keep <strong>White</strong> on top, turn the cube once around, then tip it to show the <strong>top</strong> and the <strong>bottom</strong>.';
+  } else {
+    dom.captureStepPill.textContent = `Photo ${spec.num} of 6`;
+    dom.captureFaceTitle.textContent = spec.title;
+    dom.captureFaceInstruction.innerHTML = spec.instruction;
+  }
   drawStaticViewfinderGuide();
 
   const filledCount = PHOTO_FACES.filter((f) => Boolean(state.photos[f])).length;
@@ -651,7 +652,6 @@ function renderCaptureUI() {
     slot.addEventListener('click', (e) => {
       if (e.target.closest('.slot-upload-btn')) return;
       state.activeSlotIdx = idx;
-      state.steadyCount = 0;
       renderCaptureUI();
     });
 
@@ -684,7 +684,8 @@ function runPhotoPostProcessing() {
         ? (state.autoGrids[face] ??= detectCubeGridInPhoto(state.photos[face]))
         : { cx: 0.5, cy: 0.5, size: 0.54, angle: 0 };
     }
-    samplesMap[face] = sampleFaceGridFromCanvas(state.photos[face], state.gridBoxes[face]);
+    const box = state.gridBoxes[face];
+    samplesMap[face] = box.patches ?? sampleFaceGridFromCanvas(state.photos[face], box);
   }
 
   // 2. Run Global 54-Sticker Post-Processing + Physics Auto-Repair
@@ -743,7 +744,6 @@ function applyPhotoCorrections(res) {
     state.gridBoxes[f] = box;
     if (old.manual.has(src)) state.manualGridSet.add(f);
     else if (box.centers || box.found === false) state.autoGrids[f] = box;
-    state.facePatches[f] = sampleFaceGridFromCanvas(canvas, box);
   }
   renderCaptureUI();
 
@@ -1282,6 +1282,8 @@ function initEvents() {
 
   // Photo Capture & Upload
   dom.btnTakePhoto.addEventListener('click', takePhotoFromCamera);
+  dom.chkFastScan.addEventListener('change', renderCaptureUI);
+  dom.btnFinishScan.addEventListener('click', () => state.recorder?.finish());
   dom.inputUploadActive.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (file) loadPhotoFileForFace(file, FACE_SPECS[state.activeSlotIdx].face);
@@ -1293,6 +1295,7 @@ function initEvents() {
     state.postProcResult = null;
     state.activeSlotIdx = 0;
     resetGridBoxes();
+    restartSweep();
     renderCaptureUI();
   });
 
@@ -1308,7 +1311,8 @@ function initEvents() {
   dom.btnBackToCapture.addEventListener('click', () => setView('capture'));
   dom.btnRerunPp.addEventListener('click', () => {
     state.manualGridSet.clear();
-    state.autoGrids = {};
+    // Look for the grids again, except where a scan already merged many frames
+    for (const f of PHOTO_FACES) if (!state.autoGrids[f]?.patches) delete state.autoGrids[f];
     runPhotoPostProcessing();
   });
   for (const chk of [dom.chkPpAutogrid, dom.chkPpWb, dom.chkPpExp, dom.chkPpRepair, dom.chkPpLockCenters]) {
@@ -1426,6 +1430,7 @@ function initEvents() {
     state.postProcResult = null;
     state.activeSlotIdx = 0;
     resetGridBoxes();
+    restartSweep();
     renderCaptureUI();
     setView('capture');
   });

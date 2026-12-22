@@ -211,18 +211,15 @@ body {
   font-size: 0.82rem;
   font-weight: 700;
 }
-.steady-bar-track {
-  margin-top: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #1e293b;
-  overflow: hidden;
+.scan-dots { display: flex; justify-content: center; gap: 8px; margin-top: 7px; }
+.scan-dots i {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: transparent;
+  border: 2px dashed #64748b;
 }
-.steady-bar-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #38bdf8, #22c55e);
-  transition: width 0.08s linear;
-}
+.scan-dots i[style] { border: 2px solid #f8fafc; }
 
 .pattern-banner {
   display: flex;

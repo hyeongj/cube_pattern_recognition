@@ -17,7 +17,7 @@
       </div>
       <div>
         <h1>CubeGuide</h1>
-        <p class="subtitle">Take 6 Photos · Smart Post-Processing · One Simple Turn at a Time</p>
+        <p class="subtitle">Scan While You Turn · Smart Post-Processing · One Simple Turn at a Time</p>
       </div>
     </div>
 
@@ -33,7 +33,7 @@
 
   <!-- Simple 3-Step Workflow Stepper -->
   <div class="workflow-bar">
-    <button class="wf-step active" data-view="capture"><span>1</span> Take / Upload 6 Photos</button>
+    <button class="wf-step active" data-view="capture"><span>1</span> Scan Cube</button>
     <span class="wf-sep">›</span>
     <button class="wf-step" data-view="review" disabled><span>2</span> Post-Process &amp; Verify Colors</button>
     <span class="wf-sep">›</span>
@@ -45,9 +45,9 @@
     <section id="view-capture" class="view active">
       <div class="scan-banner card">
         <div class="scan-banner-text">
-          <span class="pill pill-info" id="capture-step-pill">Photo 1 of 6</span>
-          <h2 id="capture-face-title">Photograph the FRONT face (Green center)</h2>
-          <p id="capture-face-instruction">Hold your cube so the <strong>Green center</strong> faces the camera and <strong>White</strong> is on top, then click <strong>Take Photo</strong>.</p>
+          <span class="pill pill-info" id="capture-step-pill">Scan</span>
+          <h2 id="capture-face-title">Turn the cube so the camera sees all 6 sides</h2>
+          <p id="capture-face-instruction"></p>
         </div>
       </div>
 
@@ -73,8 +73,8 @@
 
             <div id="cam-placeholder" class="camera-placeholder">
               <div class="big-emoji">📸</div>
-              <h3>Fast 6-Face Camera Scan</h3>
-              <p>Hold each face steady in the box for half a second — <strong>Fast Hands-Free Scan</strong> finds the 9 squares, captures them, and opens the solver after the 6th face.</p>
+              <h3>Turn the Cube, We Record</h3>
+              <p>Turn the cube in front of the camera so all 6 sides are seen — no need to hold still or follow an order. Takes a few seconds, and the colors are worked out from the recording.</p>
               <div class="btn-row">
                 <button id="btn-start-cam-hero" class="btn btn-primary btn-lg">Enable Camera</button>
                 <button id="btn-example-hero" class="btn btn-accent btn-lg">🎲 Try Example 6 Photos</button>
@@ -83,8 +83,8 @@
             </div>
 
             <div id="fast-scan-hud" class="fast-scan-hud hidden">
-              <span id="fast-scan-status">Hold face steady inside box…</span>
-              <div class="steady-bar-track"><div id="steady-bar-fill" class="steady-bar-fill" style="width:0%"></div></div>
+              <span id="fast-scan-status">Recording…</span>
+              <div id="fast-scan-dots" class="scan-dots"></div>
             </div>
 
             <div id="shutter-flash" class="shutter-flash"></div>
@@ -92,14 +92,15 @@
 
           <div class="scan-action-bar">
             <button id="btn-take-photo" class="btn btn-primary btn-xl" disabled>📸 Take Photo (Space)</button>
-            <label class="toggle-chip" title="Automatically captures each face when you hold it steady">
+            <label class="toggle-chip" title="Records continuously while you turn the cube; switch off to take 6 separate photos">
               <input id="chk-fast-scan" type="checkbox" checked />
-              <span>⚡ Fast Hands-Free Scan</span>
+              <span>⚡ Scan while turning</span>
             </label>
             <label class="btn btn-secondary btn-sm file-btn">
               📁 Upload Photo
               <input id="input-upload-active" type="file" accept="image/*" hidden />
             </label>
+            <button id="btn-finish-scan" class="btn btn-secondary btn-sm" disabled title="Use the sides recorded so far, even if some colors are uncertain">✓ Finish Scan</button>
             <button id="btn-toggle-cam" class="btn btn-ghost btn-sm">Start Camera</button>
           </div>
         </div>
@@ -108,9 +109,9 @@
         <div class="card tray-card">
           <div class="card-top">
             <h3>6-Face Photo Tray <span id="photo-count-badge" class="pill pill-info">0 / 6</span></h3>
-            <button id="btn-clear-photos" class="btn btn-ghost btn-xs">Clear All</button>
+            <button id="btn-clear-photos" class="btn btn-ghost btn-xs">↻ Clear &amp; Rescan</button>
           </div>
-          <p class="help-text">Click any face slot to take, retake, or upload its photo. Align the cube inside the square box for best results.</p>
+          <p class="help-text">Filled in automatically by the scan. To replace one side, click its slot, then use Take Photo or 📁.</p>
 
           <div id="photo-tray" class="photo-tray"></div>
 
