@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CubeLens — Rubik's Cube Video Solve Reconstructor</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-cube" aria-hidden="true">
+        <span style="background:#ef4444"></span>
+        <span style="background:#facc15"></span>
+        <span style="background:#22c55e"></span>
+        <span style="background:#2563eb"></span>
+      </div>
+      <div>
+        <h1>CubeLens</h1>
+        <p class="subtitle">Camera Solve Recorder &amp; Step-by-Step Reconstructor</p>
+      </div>
+    </div>
+
+    <nav class="stage-stepper" aria-label="Workflow stages">
+      <button class="stepper-item active" data-stage="capture">
+        <span class="step-dot">1</span> Record / Load
+      </button>
+      <span class="stepper-sep">›</span>
+      <button class="stepper-item" data-stage="analyzing" disabled>
+        <span class="step-dot">2</span> Analyze Video
+      </button>
+      <span class="stepper-sep">›</span>
+      <button class="stepper-item" data-stage="results" disabled>
+        <span class="step-dot">3</span> Solution Guide
+      </button>
+    </nav>
+
+    <div class="topbar-actions">
+      <a href="solver.html" class="btn btn-success btn-sm" title="Scan your cube and follow one simple step at a time">🧭 Guided Solver App</a>
+      <button id="btn-quick-demo" class="btn btn-accent btn-sm" title="Record a realistic 3D solve video and run the full pixel CV pipeline on it">
+        ▶ Try Demo Solve
+      </button>
+      <a href="tests.html" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">Self-Tests</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== STAGE 1: CAPTURE & SETUP ==================== -->
+    <section id="stage-capture" class="stage-view active">
+      <div class="capture-grid">
+        <!-- Camera Viewport Card -->
+        <div class="card viewport-card">
+          <div class="card-header">
+            <div class="header-left">
+              <h2>Camera Recording Studio</h2>
+              <span id="camera-status-pill" class="pill pill-muted">Camera Off</span>
+            </div>
+            <div class="header-right">
+              <span id="record-timer" class="timer-badge hidden">● 00:00.0</span>
+              <span id="live-conf-badge" class="pill pill-info hidden">Readability: --%</span>
+            </div>
+          </div>
+
+          <div class="camera-stage" id="camera-stage">
+            <video id="camera-preview" autoplay playsinline muted></video>
+            <canvas id="guide-overlay" width="640" height="480"></canvas>
+
+            <div id="camera-placeholder" class="camera-placeholder">
+              <div class="placeholder-icon">📷</div>
+              <h3>Ready to Record Your Rubik's Cube Solve</h3>
+              <p>Enable your built-in camera to record by hand, upload a video file, or generate an instant demo solve video.</p>
+              <div class="placeholder-actions">
+                <button id="btn-start-camera-hero" class="btn btn-primary">Enable Camera</button>
+                <button id="btn-demo-hero" class="btn btn-accent">Try Demo Solve Video</button>
+                <label class="btn btn-secondary file-btn">
+                  Upload Video
+                  <input id="video-upload-hero" type="file" accept="video/*" hidden />
+                </label>
+              </div>
+            </div>
+
+            <div id="calibration-banner" class="calibration-banner hidden">
+              Click directly on the <strong id="cal-target-name">White</strong> sticker in the video preview to calibrate lighting.
+              <button id="btn-cancel-cal" class="btn btn-ghost btn-xs">Cancel</button>
+            </div>
+          </div>
+
+          <div class="controls-bar">
+            <div class="controls-group">
+              <button id="btn-toggle-camera" class="btn btn-secondary">Start Camera</button>
+              <button id="btn-record" class="btn btn-danger" disabled>● Record Solve</button>
+              <button id="btn-stop-record" class="btn btn-success hidden">■ Stop &amp; Analyze</button>
+            </div>
+            <div class="controls-group">
+              <select id="camera-select" class="select-input" title="Select camera device">
+                <option value="">Default Camera</option>
+              </select>
+              <label class="toggle-chip" title="Flip camera preview horizontally">
+                <input id="chk-mirror" type="checkbox" />
+                <span>Mirror</span>
+              </label>
+              <label class="btn btn-ghost btn-sm file-btn">
+                📁 Upload
+                <input id="video-upload" type="file" accept="video/*" hidden />
+              </label>
+            </div>
+          </div>
+
+          <!-- Recorded/Uploaded Preview Bar (if a video is loaded before analyzing) -->
+          <div id="loaded-video-bar" class="loaded-video-bar hidden">
+            <div>
+              <strong id="loaded-video-label">Recorded Solve Ready</strong>
+              <span id="loaded-video-meta" class="muted"></span>
+            </div>
+            <div class="controls-group">
+              <button id="btn-analyze-now" class="btn btn-primary btn-sm">Analyze &amp; Reconstruct →</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sidebar: Setup, Framing & Color Calibration -->
+        <aside class="sidebar-stack">
+          <div class="card">
+            <h3>1. Camera Framing Mode</h3>
+            <p class="help-text">Align the cube with the dashed guide so the computer vision engine can track each turn cleanly.</p>
+            <div class="mode-selector">
+              <label class="mode-option">
+                <input type="radio" name="view-mode" value="isometric" checked />
+                <div class="mode-card">
+                  <strong>3-Face Isometric <span class="tag-rec">Recommended</span></strong>
+                  <span>Shows Top (U), Front (F), and Right (R) at once — every face turn is uniquely visible!</span>
+                </div>
+              </label>
+              <label class="mode-option">
+                <input type="radio" name="view-mode" value="front" />
+                <div class="mode-card">
+                  <strong>Front Face 3×3</strong>
+                  <span>Hold one face flat toward the camera. Best when mounted directly overhead or straight-on.</span>
+                </div>
+              </label>
+            </div>
+
+            <div class="option-row">
+              <label class="checkbox-label">
+                <input id="chk-ends-solved" type="checkbox" checked />
+                <span>
+                  <strong>Video ends with a solved cube</strong>
+                  <small>Enables backward-from-solved reconstruction to infer all 6 faces without pre-scanning.</small>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-compact">
+              <h3>2. Room Lighting Calibration</h3>
+              <button id="btn-reset-cal" class="btn btn-ghost btn-xs">Reset</button>
+            </div>
+            <p class="help-text">Optional: if room lighting shifts Red/Orange or White/Yellow, click a color below and tap that sticker on the video.</p>
+            <div class="cal-swatches" id="cal-swatches">
+              <button class="cal-swatch" data-color="W" title="Calibrate White"><span style="background:#f8fafc"></span>White</button>
+              <button class="cal-swatch" data-color="Y" title="Calibrate Yellow"><span style="background:#facc15"></span>Yellow</button>
+              <button class="cal-swatch" data-color="G" title="Calibrate Green"><span style="background:#22c55e"></span>Green</button>
+              <button class="cal-swatch" data-color="B" title="Calibrate Blue"><span style="background:#2563eb"></span>Blue</button>
+              <button class="cal-swatch" data-color="R" title="Calibrate Red"><span style="background:#ef4444"></span>Red</button>
+              <button class="cal-swatch" data-color="O" title="Calibrate Orange"><span style="background:#f97316"></span>Orange</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-compact">
+              <h3>3. Guide Alignment</h3>
+              <button id="btn-reset-roi" class="btn btn-ghost btn-xs">Center</button>
+            </div>
+            <div class="slider-grid">
+              <label>
+                <span>Scale <strong id="lbl-roi-scale">100%</strong></span>
+                <input id="roi-scale" type="range" min="0.55" max="1.45" step="0.02" value="1.0" />
+              </label>
+              <label>
+                <span>Horizontal <strong id="lbl-roi-x">0%</strong></span>
+                <input id="roi-x" type="range" min="-0.30" max="0.30" step="0.01" value="0" />
+              </label>
+              <label>
+                <span>Vertical <strong id="lbl-roi-y">0%</strong></span>
+                <input id="roi-y" type="range" min="-0.30" max="0.30" step="0.01" value="0" />
+              </label>
+            </div>
+          </div>
+
+          <div class="card tips-card">
+            <h3>Tips for Best Reconstruction</h3>
+            <ul>
+              <li>Keep the cube steady inside the guide with even, non-glare lighting.</li>
+              <li>Pause ~0.3s between turns and keep fingers off the center of visible stickers.</li>
+              <li>Hold the finished solved cube still for 1 second before clicking <strong>Stop &amp; Analyze</strong>.</li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== STAGE 2: ANALYZING PROGRESS ==================== -->
+    <section id="stage-analyzing" class="stage-view">
+      <div class="card analyzing-card">
+        <div class="spinner-cube" aria-hidden="true"></div>
+        <h2 id="analyze-title">Analyzing Solve Recording...</h2>
+        <p id="analyze-status" class="muted">Extracting video frames and classifying cube stickers...</p>
+        <div class="progress-track">
+          <div id="analyze-progress-bar" class="progress-fill" style="width:0%"></div>
+        </div>
+        <div class="pipeline-steps">
+          <div class="pipe-step active" id="pipe-1"><span>1</span> Frame Extraction &amp; CIELAB Sticker Vision</div>
+          <div class="pipe-step" id="pipe-2"><span>2</span> Motion Energy &amp; Keyframe Segmentation</div>
+          <div class="pipe-step" id="pipe-3"><span>3</span> 3D Cube State Beam-Search Reconstruction</div>
+          <div class="pipe-step" id="pipe-4"><span>4</span> Phase Detection &amp; Step-by-Step Explanation</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STAGE 3: SOLUTION BREAKDOWN STUDIO ==================== -->
+    <section id="stage-results" class="stage-view">
+      <!-- Executive Summary Card -->
+      <div class="card summary-banner">
+        <div class="summary-top">
+          <div>
+            <div class="summary-badges">
+              <span id="res-status-badge" class="pill pill-success">Solved Reconstructed</span>
+              <span id="res-method-badge" class="pill pill-info">Backward-from-Solved Beam Search</span>
+              <span id="res-demo-accuracy" class="pill pill-accent hidden">CV Match: 100%</span>
+            </div>
+            <h2 id="res-headline">Step-by-Step Solution Reconstruction</h2>
+            <p id="res-overview" class="overview-text"></p>
+          </div>
+          <div class="summary-actions">
+            <button id="btn-export-md" class="btn btn-secondary btn-sm">⬇ Markdown Guide</button>
+            <button id="btn-export-json" class="btn btn-ghost btn-sm">⬇ JSON</button>
+            <button id="btn-reanalyze" class="btn btn-ghost btn-sm">↻ Re-Analyze</button>
+            <button id="btn-new-solve" class="btn btn-primary btn-sm">+ New Recording</button>
+          </div>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="metric-box">
+            <span class="metric-label">Total Moves (HTM)</span>
+            <strong id="m-moves">0</strong>
+            <small id="m-qtm">0 QTM</small>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Active Duration</span>
+            <strong id="m-duration">0.00s</strong>
+            <small id="m-keyframes">0 keyframes</small>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Turning Speed</span>
+            <strong id="m-tps">0.00</strong>
+            <small>turns / sec</small>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Vision Confidence</span>
+            <strong id="m-confidence">0%</strong>
+            <small id="m-phases-count">0 phases</small>
+          </div>
+        </div>
+
+        <div id="res-warnings" class="warnings-box hidden"></div>
+      </div>
+
+      <!-- Dual Synchronized Viewer: Recorded Video + 3D Interactive Cube & 2D Net -->
+      <div class="studio-grid">
+        <div class="card viewer-card">
+          <div class="card-header-compact">
+            <h3>Recorded Solve Video</h3>
+            <label class="toggle-chip">
+              <input id="chk-video-overlay" type="checkbox" checked />
+              <span>Show Grid</span>
+            </label>
+          </div>
+          <div class="video-player-wrap">
+            <video id="playback-video" playsinline controls></video>
+            <canvas id="playback-overlay" width="480" height="360"></canvas>
+          </div>
+          <div class="video-caption">
+            <span id="video-time-label" class="muted">0.00s</span>
+            <span id="video-keyframe-label" class="pill pill-muted">Start State</span>
+          </div>
+        </div>
+
+        <div class="card viewer-card">
+          <div class="card-header-compact">
+            <h3>Reconstructed 3D Cube <span class="muted small-hint">(Drag to orbit · Dbl-click to reset)</span></h3>
+            <button id="btn-reset-3d" class="btn btn-ghost btn-xs">Reset View</button>
+          </div>
+          <div class="cube-studio-row">
+            <div class="cube3d-wrap">
+              <canvas id="cube3d-canvas" width="380" height="320"></canvas>
+            </div>
+            <div class="net2d-wrap">
+              <div class="net2d-title">All 6 Faces (2D Net)</div>
+              <div id="cube2d-net" class="cube2d-net" aria-label="2D unfolded cube state"></div>
+            </div>
+          </div>
+          <div id="active-step-callout" class="active-step-callout">
+            <div class="callout-move" id="callout-move">START</div>
+            <div class="callout-body">
+              <div class="callout-title" id="callout-title">Initial Scrambled State</div>
+              <div class="callout-desc" id="callout-desc">Press Play or click any step below to walk through the solution.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Unified Playback & Motion Timeline Bar -->
+      <div class="card timeline-card">
+        <div class="playback-bar">
+          <div class="playback-btns">
+            <button id="btn-step-start" class="btn btn-ghost btn-sm" title="Jump to Start">⏮</button>
+            <button id="btn-step-prev" class="btn btn-secondary btn-sm" title="Previous Move (Left Arrow)">◀ Prev</button>
+            <button id="btn-play-pause" class="btn btn-primary btn-sm" title="Play / Pause (Space)">▶ Play Solution</button>
+            <button id="btn-step-next" class="btn btn-secondary btn-sm" title="Next Move (Right Arrow)">Next ▶</button>
+            <button id="btn-step-end" class="btn btn-ghost btn-sm" title="Jump to Solved">⏭</button>
+          </div>
+
+          <div class="playback-meta">
+            <span id="step-counter-label" class="step-counter">Step 0 / 0</span>
+            <select id="playback-speed" class="select-input select-sm" title="Playback speed">
+              <option value="0.5">0.5× Slow</option>
+              <option value="1" selected>1.0× Normal</option>
+              <option value="1.5">1.5× Fast</option>
+              <option value="2">2.0× Rapid</option>
+            </select>
+            <label class="toggle-chip" title="Sync video timestamp when stepping through moves">
+              <input id="chk-sync-video" type="checkbox" checked />
+              <span>Sync Video</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="timeline-viz-wrap">
+          <div class="timeline-legend">
+            <span>Video Motion Activity &amp; Detected Move Timeline (click any bar/marker to jump)</span>
+            <span class="legend-keys">
+              <i class="dot dot-motion"></i> Motion Energy
+              <i class="dot dot-move"></i> Reconstructed Move
+            </span>
+          </div>
+          <canvas id="timeline-canvas" width="1000" height="86"></canvas>
+        </div>
+
+        <div id="move-ribbon" class="move-ribbon" aria-label="Reconstructed move sequence"></div>
+      </div>
+
+      <!-- Main Pedagogical Section: Phase-by-Phase Solution Guide -->
+      <div class="results-main-grid">
+        <div class="phases-column">
+          <div class="section-heading">
+            <h2>Step-by-Step Explanation</h2>
+            <span class="muted">Click any move to animate the 3D cube and seek the recorded video</span>
+          </div>
+          <div id="phases-container" class="phases-container"></div>
+        </div>
+
+        <aside class="insights-column">
+          <div class="card">
+            <h3>Coaching Insights</h3>
+            <ul id="coaching-tips-list" class="tips-list"></ul>
+          </div>
+
+          <div class="card">
+            <h3>Notation Quick Reference</h3>
+            <div class="notation-grid">
+              <div><code>R / L</code> Right / Left face 90° CW</div>
+              <div><code>U / D</code> Top / Bottom face 90° CW</div>
+              <div><code>F / B</code> Front / Back face 90° CW</div>
+              <div><code>'</code> (Prime) Counter-clockwise 90°</div>
+              <div><code>2</code> 180° Half turn</div>
+              <div><code>x y z</code> Whole-cube rotation</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-compact">
+              <h3>Move Inspector &amp; Editor</h3>
+              <span class="pill pill-muted">Manual Override</span>
+            </div>
+            <p class="help-text">If lighting glare or hand occlusion misread a turn, edit the Singmaster move sequence below and update the guide:</p>
+            <textarea id="edit-moves-input" class="code-textarea" rows="3" spellcheck="false" placeholder="e.g. R U R' U'"></textarea>
+            <div class="editor-actions">
+              <button id="btn-apply-edits" class="btn btn-secondary btn-sm">Apply Edits</button>
+              <button id="btn-restore-auto" class="btn btn-ghost btn-sm">Restore Auto</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Detected Video Keyframes</h3>
+            <p class="help-text">Stable cube states extracted automatically between turns:</p>
+            <div id="keyframe-strip" class="keyframe-strip"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

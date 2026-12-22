@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CubeGuide — Photo Cube Solver &amp; Step-by-Step Coach</title>
+  <link rel="stylesheet" href="solver.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-cube" aria-hidden="true">
+        <span style="background:#22c55e"></span>
+        <span style="background:#f8fafc"></span>
+        <span style="background:#ef4444"></span>
+        <span style="background:#facc15"></span>
+      </div>
+      <div>
+        <h1>CubeGuide</h1>
+        <p class="subtitle">Take 6 Photos · Smart Post-Processing · One Simple Turn at a Time</p>
+      </div>
+    </div>
+
+    <nav class="app-switcher" aria-label="Switch application">
+      <a href="solver.html" class="app-tab active">🧭 Step-by-Step Solver</a>
+      <a href="index.html" class="app-tab">🎥 Video Solve Analyzer</a>
+    </nav>
+
+    <div class="topbar-actions">
+      <button id="btn-header-example" class="btn btn-accent btn-sm">🎲 Try Example 6 Photos</button>
+    </div>
+  </header>
+
+  <!-- Simple 3-Step Workflow Stepper -->
+  <div class="workflow-bar">
+    <button class="wf-step active" data-view="capture"><span>1</span> Take / Upload 6 Photos</button>
+    <span class="wf-sep">›</span>
+    <button class="wf-step" data-view="review" disabled><span>2</span> Post-Process &amp; Verify Colors</button>
+    <span class="wf-sep">›</span>
+    <button class="wf-step" data-view="guide" disabled><span>3</span> Step-by-Step Guide</button>
+  </div>
+
+  <main class="container">
+    <!-- ==================== STEP 1: TAKE / UPLOAD 6 PHOTOS ==================== -->
+    <section id="view-capture" class="view active">
+      <div class="scan-banner card">
+        <div class="scan-banner-text">
+          <span class="pill pill-info" id="capture-step-pill">Photo 1 of 6</span>
+          <h2 id="capture-face-title">Photograph the FRONT face (Green center)</h2>
+          <p id="capture-face-instruction">Hold your cube so the <strong>Green center</strong> faces the camera and <strong>White</strong> is on top, then click <strong>Take Photo</strong>.</p>
+        </div>
+      </div>
+
+      <div class="capture-layout">
+        <!-- Left: Clean Shutter Viewfinder (no flickering live guesses!) -->
+        <div class="card camera-card">
+          <div class="card-top">
+            <h3>Camera Viewfinder</h3>
+            <div class="inline-controls">
+              <select id="cam-select" class="select-input" title="Choose camera">
+                <option value="">Default Camera</option>
+              </select>
+              <label class="toggle-chip" title="Mirrors the preview only; saved photos are never flipped">
+                <input id="chk-cam-mirror" type="checkbox" checked />
+                <span>Mirror</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="camera-box" id="cam-box">
+            <video id="cam-video" autoplay playsinline muted></video>
+            <canvas id="cam-guide" width="640" height="480"></canvas>
+
+            <div id="cam-placeholder" class="camera-placeholder">
+              <div class="big-emoji">📸</div>
+              <h3>Fast 6-Face Camera Scan</h3>
+              <p>Hold each face steady in the box for half a second — <strong>Fast Hands-Free Scan</strong> finds the 9 squares, captures them, and opens the solver after the 6th face.</p>
+              <div class="btn-row">
+                <button id="btn-start-cam-hero" class="btn btn-primary btn-lg">Enable Camera</button>
+                <button id="btn-example-hero" class="btn btn-accent btn-lg">🎲 Try Example 6 Photos</button>
+              </div>
+              <p class="small-note">Prefer phone photos? Use <strong>Upload Photo</strong> for each face on the right.</p>
+            </div>
+
+            <div id="fast-scan-hud" class="fast-scan-hud hidden">
+              <span id="fast-scan-status">Hold face steady inside box…</span>
+              <div class="steady-bar-track"><div id="steady-bar-fill" class="steady-bar-fill" style="width:0%"></div></div>
+            </div>
+
+            <div id="shutter-flash" class="shutter-flash"></div>
+          </div>
+
+          <div class="scan-action-bar">
+            <button id="btn-take-photo" class="btn btn-primary btn-xl" disabled>📸 Take Photo (Space)</button>
+            <label class="toggle-chip" title="Automatically captures each face when you hold it steady">
+              <input id="chk-fast-scan" type="checkbox" checked />
+              <span>⚡ Fast Hands-Free Scan</span>
+            </label>
+            <label class="btn btn-secondary btn-sm file-btn">
+              📁 Upload Photo
+              <input id="input-upload-active" type="file" accept="image/*" hidden />
+            </label>
+            <button id="btn-toggle-cam" class="btn btn-ghost btn-sm">Start Camera</button>
+          </div>
+        </div>
+
+        <!-- Right: 6-Photo Tray -->
+        <div class="card tray-card">
+          <div class="card-top">
+            <h3>6-Face Photo Tray <span id="photo-count-badge" class="pill pill-info">0 / 6</span></h3>
+            <button id="btn-clear-photos" class="btn btn-ghost btn-xs">Clear All</button>
+          </div>
+          <p class="help-text">Click any face slot to take, retake, or upload its photo. Align the cube inside the square box for best results.</p>
+
+          <div id="photo-tray" class="photo-tray"></div>
+
+          <div class="tray-actions">
+            <button id="btn-process-photos" class="btn btn-success btn-xl" disabled>
+              🔬 Post-Process All 6 Photos →
+            </button>
+            <button id="btn-manual-skip" class="btn btn-ghost btn-sm">
+              Skip photos &amp; enter colors manually
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 2: POST-PROCESSING & PATTERN REVIEW ==================== -->
+    <section id="view-review" class="view">
+      <!-- Identified Pattern & Quick Launch Card -->
+      <div class="card pattern-banner" id="pattern-banner">
+        <div class="pattern-banner-left">
+          <div class="pattern-cube-thumb">
+            <canvas id="review-cube3d" width="144" height="128"></canvas>
+          </div>
+          <div>
+            <div class="inline-controls" style="margin-bottom:6px">
+              <span class="pill pill-accent" id="pattern-badge">PATTERN</span>
+              <span class="pill pill-success" id="pp-summary-badge">✓ 54/54 Matched</span>
+              <span class="pill pill-info" id="pp-wb-badge">Auto White-Balance</span>
+              <span class="pill pill-warning hidden" id="pp-repair-badge">Auto-Repaired</span>
+            </div>
+            <h2 id="pattern-title">Detected Cube State</h2>
+            <p id="pattern-desc" class="help-text" style="margin-bottom:0"></p>
+          </div>
+        </div>
+        <div class="pattern-banner-actions">
+          <button id="btn-solve-cube-top" class="btn btn-success btn-xl" disabled>🧭 Start Step-by-Step Solver →</button>
+          <div class="inline-controls">
+            <button id="btn-back-to-capture" class="btn btn-ghost btn-sm">← Retake Photos</button>
+            <button id="btn-rerun-pp" class="btn btn-secondary btn-sm">↻ Re-Process</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card postproc-options-card">
+        <div class="postproc-options" style="margin-top:0; padding-top:0; border-top:none;">
+          <label class="toggle-chip">
+            <input id="chk-pp-autogrid" type="checkbox" checked />
+            <span>🎯 Auto-Snap 3×3 Grid &amp; Tilt</span>
+          </label>
+          <label class="toggle-chip">
+            <input id="chk-pp-wb" type="checkbox" checked />
+            <span>Auto White-Balance</span>
+          </label>
+          <label class="toggle-chip">
+            <input id="chk-pp-exp" type="checkbox" checked />
+            <span>Exposure Equalization</span>
+          </label>
+          <label class="toggle-chip">
+            <input id="chk-pp-repair" type="checkbox" checked />
+            <span>Physics Auto-Repair</span>
+          </label>
+          <label class="toggle-chip">
+            <input id="chk-pp-lock-centers" type="checkbox" checked />
+            <span>Standard Center Order (G/R/B/O/W/Y)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="review-layout">
+        <!-- Left: 6 Captured Photos with Overlaid Sample Grids -->
+        <div class="card photos-review-card">
+          <div class="card-top">
+            <h3>Your 6 Photos (with Sampled Grid Overlay)</h3>
+            <span class="muted small-text">Amber ring = close call worth glancing at</span>
+          </div>
+          <div id="review-photos-grid" class="review-photos-grid"></div>
+        </div>
+
+        <!-- Right: Interactive 6-Face Map & One-Tap Fix + Solve Button -->
+        <div class="card map-card">
+          <div class="card-top">
+            <h3>Verified Cube Map</h3>
+            <button id="btn-fill-solved" class="btn btn-ghost btn-xs">Reset Solved</button>
+          </div>
+          <p class="help-text">Need to tweak a square? Pick a color below and tap any square on the map.</p>
+
+          <div class="paint-palette" id="paint-palette" role="radiogroup" aria-label="Sticker color picker">
+            <button class="paint-btn active" data-color="W"><span style="background:#f8fafc"></span>White <b id="cnt-W">0</b></button>
+            <button class="paint-btn" data-color="Y"><span style="background:#facc15"></span>Yellow <b id="cnt-Y">0</b></button>
+            <button class="paint-btn" data-color="G"><span style="background:#22c55e"></span>Green <b id="cnt-G">0</b></button>
+            <button class="paint-btn" data-color="B"><span style="background:#2563eb"></span>Blue <b id="cnt-B">0</b></button>
+            <button class="paint-btn" data-color="R"><span style="background:#ef4444"></span>Red <b id="cnt-R">0</b></button>
+            <button class="paint-btn" data-color="O"><span style="background:#f97316"></span>Orange <b id="cnt-O">0</b></button>
+          </div>
+
+          <div id="interactive-net" class="interactive-net"></div>
+
+          <div id="review-validation-box" class="validation-box info"></div>
+
+          <div class="solve-cta-row">
+            <button id="btn-solve-cube" class="btn btn-success btn-xl" disabled>
+              🧭 Show Me How to Solve →
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modal: Per-Photo 3x3 Grid Alignment Adjuster -->
+      <div id="grid-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="grid-modal-title">
+        <div class="modal-card card">
+          <div class="card-top">
+            <h3 id="grid-modal-title">Adjust 3×3 Grid — Front Face</h3>
+            <button id="btn-close-modal" class="btn btn-ghost btn-xs">✕</button>
+          </div>
+          <p class="help-text">Drag directly on the photo to center the blue 3×3 grid over the cube, and adjust size with the slider.</p>
+          <div class="modal-canvas-wrap">
+            <canvas id="modal-grid-canvas" width="520" height="390"></canvas>
+          </div>
+          <div class="modal-sliders">
+            <label>
+              <span>Grid Size <strong id="lbl-grid-size">54%</strong></span>
+              <input id="slider-grid-size" type="range" min="0.24" max="0.92" step="0.01" value="0.54" />
+            </label>
+            <label>
+              <span>Tilt Angle <strong id="lbl-grid-angle">0°</strong></span>
+              <input id="slider-grid-angle" type="range" min="-20" max="20" step="1" value="0" />
+            </label>
+            <button id="btn-reset-grid-box" class="btn btn-ghost btn-sm">Reset</button>
+          </div>
+          <div class="modal-footer">
+            <button id="btn-cancel-modal" class="btn btn-secondary">Cancel</button>
+            <button id="btn-save-grid-box" class="btn btn-primary">Save Grid &amp; Re-Process Colors</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 3: GUIDED STEP-BY-STEP SOLVER ==================== -->
+    <section id="view-guide" class="view">
+      <div class="card stage-bar-card">
+        <div class="stage-bar-top">
+          <div id="stage-milestones" class="stage-milestones"></div>
+          <button id="btn-back-to-review" class="btn btn-ghost btn-sm">← Back to Photos</button>
+        </div>
+        <div class="overall-progress-track">
+          <div id="guide-progress-fill" class="overall-progress-fill" style="width:0%"></div>
+        </div>
+      </div>
+
+      <div class="orientation-bar">
+        <span>🧭 <strong>How to hold your cube:</strong> Keep</span>
+        <span class="orient-chip"><i id="orient-front-dot"></i><strong id="orient-front-name">Green</strong> facing YOU</span>
+        <span>and</span>
+        <span class="orient-chip"><i id="orient-top-dot"></i><strong id="orient-top-name">White</strong> on TOP</span>
+        <span class="orient-note">(Keep this grip steady — don't rotate the whole cube!)</span>
+      </div>
+
+      <div class="guide-hero-grid">
+        <div class="card cube-hero-card">
+          <div class="card-top">
+            <span class="pill pill-info" id="guide-step-badge">Step 1 of 40</span>
+            <div class="inline-controls">
+              <button id="btn-toggle-loop" class="btn btn-ghost btn-xs">⏸ Pause Demo Loop</button>
+              <button id="btn-reset-cube-angle" class="btn btn-ghost btn-xs">Reset Angle</button>
+            </div>
+          </div>
+
+          <div class="cube3d-hero-wrap">
+            <canvas id="guide-cube3d" width="520" height="440"></canvas>
+          </div>
+          <p class="drag-hint">Watch the blue arrow and copy the turn · Drag cube to peek at other sides</p>
+        </div>
+
+        <div class="instruction-stack">
+          <div class="card current-move-card">
+            <div class="stage-tag-row">
+              <span class="pill pill-accent" id="guide-stage-pill">Stage 1: Yellow Cross</span>
+              <span class="muted small-text" id="guide-stage-subcount">Move 1 of 6 in this stage</span>
+            </div>
+
+            <div class="big-move-display">
+              <div class="big-arrow-circle" id="big-arrow-icon">⬆</div>
+              <div>
+                <h2 class="big-headline" id="big-move-headline">Turn RIGHT side UP</h2>
+                <p class="big-subline" id="big-move-sub">Push the right layer away from you (1 quarter turn)</p>
+                <span class="notation-chip" id="big-move-notation">Notation: R</span>
+              </div>
+            </div>
+
+            <div class="why-box">
+              <strong>Stage Goal:</strong> <span id="guide-stage-goal">Make a Yellow plus-sign on the bottom face.</span>
+            </div>
+
+            <div class="giant-controls">
+              <button id="btn-guide-prev" class="btn btn-secondary btn-lg" title="Previous step (Left arrow)">◀ Back</button>
+              <button id="btn-guide-replay" class="btn btn-secondary btn-lg" title="Replay animation (R key)">↻ Replay</button>
+              <button id="btn-guide-next" class="btn btn-primary btn-xl" title="Next step (Space / Right arrow)">
+                Next Step ▶
+              </button>
+            </div>
+            <p class="shortcut-hint">Tip: Press <strong>Space</strong> or <strong>→</strong> after each turn to advance hands-free.</p>
+          </div>
+
+          <div class="card helpers-card">
+            <div class="helpers-row">
+              <button id="btn-autoplay" class="btn btn-secondary btn-sm">▶ Auto-Advance</button>
+              <select id="autoplay-pace" class="select-input select-sm" title="Auto-advance pace">
+                <option value="3800">Slow (3.8s / step)</option>
+                <option value="2400" selected>Normal (2.4s / step)</option>
+                <option value="1400">Fast (1.4s / step)</option>
+              </select>
+              <label class="toggle-chip" title="Read each move aloud using voice synthesis">
+                <input id="chk-voice-guide" type="checkbox" />
+                <span>🔊 Speak Moves</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card stage-ribbon-card">
+            <div class="card-top">
+              <span class="mini-label">Moves in this stage (click any to jump):</span>
+              <span id="stage-moves-count" class="muted small-text"></span>
+            </div>
+            <div id="current-stage-ribbon" class="stage-move-ribbon"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== STEP 4: SOLVED CELEBRATION ==================== -->
+    <section id="view-done" class="view">
+      <div class="card done-card">
+        <div class="done-badge">🎉</div>
+        <h2>Your Rubik's Cube Is Solved!</h2>
+        <p id="done-summary" class="done-summary">You completed all steps cleanly.</p>
+        <div class="done-cube-wrap">
+          <canvas id="done-cube3d" width="320" height="280"></canvas>
+        </div>
+        <div class="btn-row">
+          <button id="btn-done-review" class="btn btn-secondary btn-lg">◀ Review Steps</button>
+          <button id="btn-done-new" class="btn btn-primary btn-lg">📸 Solve Another Cube</button>
+          <a href="index.html" class="btn btn-ghost btn-lg">🎥 Try Video Solve Analyzer</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="js/solver-app.js"></script>
+</body>
+</html>
